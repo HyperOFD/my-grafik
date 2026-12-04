@@ -2,7 +2,21 @@
     <style name="Theme.MyWorkSchedule" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:fontFamily">sans</item>
         <item name="android:windowLightStatusBar">false</item>
-        <item name="android:windowBackground">#1C1F22</item>
-        <item name="android:colorAccent">#82AEF0</item>
+        <item name="android:windowBackground">#232220</item>
+        <item name="android:colorAccent">#D97757</item>
+    </style>
+    <style name="TimeDialogLight" parent="android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#92472E</item>
+        <item name="android:colorBackground">#FAF8F3</item>
+        <item name="android:colorBackgroundFloating">#FAF8F3</item>
+    </style>
+    <style name="TimeDialogDark" parent="android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#EBA58D</item>
+        <item name="android:colorBackground">#232220</item>
+        <item name="android:colorBackgroundFloating">#232220</item>
+    </style>
+    <style name="TimeDialogAmoled" parent="TimeDialogDark">
+        <item name="android:colorBackground">#000000</item>
+        <item name="android:colorBackgroundFloating">#11100F</item>
     </style>
 </resources>

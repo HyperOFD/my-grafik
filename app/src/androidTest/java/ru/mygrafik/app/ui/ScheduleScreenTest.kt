@@ -3,8 +3,7 @@ package ru.mygrafik.app.ui
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertTextContains
-import androidx.compose.ui.test.assertIsOn
-import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
@@ -14,7 +13,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.state.ToggleableState
+import ru.mygrafik.app.data.ThemeMode
 import androidx.lifecycle.ViewModelProvider
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -56,22 +55,21 @@ class ScheduleScreenTest {
         compose.onNodeWithText("Восстановить из файла").assertExists()
     }
 
-    @Test fun amoledThemeCanBeEnabledAndPersistsAfterRecreation() {
+    @Test fun allThemesCanBeSelectedAndSurviveRecreation() {
         val app = ApplicationProvider.getApplicationContext<WorkScheduleApp>()
-        runBlocking { app.settings.setAmoled(false) }
+        runBlocking { app.settings.setTheme(ThemeMode.Graphite) }
         compose.onNodeWithContentDescription("Настройки и резервная копия").performClick()
-        compose.onNodeWithText("AMOLED-тема").assertIsOff().performClick()
-        compose.waitUntil(5_000) { runBlocking { app.settings.amoled.first() } }
-        compose.onNodeWithText("AMOLED-тема").assertIsOn()
-        compose.activityRule.scenario.recreate()
-        compose.waitUntil(5_000) {
-            compose.onAllNodesWithText("AMOLED-тема").fetchSemanticsNodes().any {
-                it.config[SemanticsProperties.ToggleableState] == ToggleableState.On
+        for ((label, mode) in listOf("Светлая" to ThemeMode.Light, "AMOLED" to ThemeMode.Amoled, "Графит" to ThemeMode.Graphite)) {
+            compose.onNodeWithText(label).performClick()
+            compose.waitUntil(5_000) { runBlocking { app.settings.theme.first() } == mode }
+            compose.activityRule.scenario.recreate()
+            compose.waitUntil(5_000) {
+                compose.onAllNodesWithText(label).fetchSemanticsNodes().any {
+                    it.config.getOrElse(SemanticsProperties.Selected) { false }
+                }
             }
+            compose.onNodeWithText(label).assertIsSelected()
         }
-        compose.onNodeWithText("AMOLED-тема").assertIsOn().performClick()
-        compose.waitUntil(5_000) { !runBlocking { app.settings.amoled.first() } }
-        compose.onNodeWithText("AMOLED-тема").assertIsOff()
     }
 
     @Test fun confirmFromPlanWithDefaultBreakThenEditAndRetainFact() {
@@ -149,11 +147,11 @@ class ScheduleScreenTest {
     }
 
     @Test fun dayCellsKeepSameSizeAcrossFourFiveAndSixWeekMonths() {
+        val vm = compose.runOnIdle { ViewModelProvider(compose.activity)[ScheduleViewModel::class.java] }
         val sizes = listOf(LocalDate.of(2026, 11, 1), LocalDate.of(2026, 12, 1), LocalDate.of(2027, 2, 1)).map { date ->
-            compose.runOnUiThread { ViewModelProvider(compose.activity)[ScheduleViewModel::class.java].selectDate(date) }
-            compose.waitUntil(5_000) {
-                compose.onAllNodesWithText("Запланировать смену").fetchSemanticsNodes().isNotEmpty()
-            }
+            compose.runOnUiThread { vm.selectDate(date) }
+            compose.waitUntil(5_000) { vm.state.value.selectedDate == date && !vm.state.value.loading }
+            compose.waitForIdle()
             compose.onNodeWithTag("calendar-day-1").assertIsDisplayed()
             compose.onAllNodes(hasScrollAction()).assertCountEquals(0)
             val first = compose.onNodeWithTag("calendar-day-1").getUnclippedBoundsInRoot()

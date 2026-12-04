@@ -26,6 +26,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ru.mygrafik.app.WorkScheduleApp
 import ru.mygrafik.app.data.Backup
+import ru.mygrafik.app.data.ThemeMode
 import ru.mygrafik.app.data.BackupCodec
 import ru.mygrafik.app.domain.Shift
 import ru.mygrafik.app.domain.ShiftTime
@@ -51,6 +52,7 @@ class ScheduleViewModel(application: Application, private val savedStateHandle: 
     val busy = MutableStateFlow(false)
     val pendingBackup = MutableStateFlow<Backup?>(null)
     val settingsRate = app.settings.defaultRate.stateIn(viewModelScope, SharingStarted.Eagerly, 50_000L)
+    val theme = app.settings.theme
     val amoled = app.settings.amoled.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     private val shifts = selectedDate.map { YearMonth.from(it) }.distinctUntilChanged()
@@ -108,6 +110,7 @@ class ScheduleViewModel(application: Application, private val savedStateHandle: 
         messageChannel.send("Ставка для новых смен сохранена")
     }
 
+    fun setTheme(mode: ThemeMode) = operation { app.settings.setTheme(mode) }
     fun setAmoled(enabled: Boolean) = operation { app.settings.setAmoled(enabled) }
 
     fun exportBackup(uri: Uri) = operation {
