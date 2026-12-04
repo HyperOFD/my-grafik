@@ -8,11 +8,17 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import ru.mygrafik.app.domain.BonusRules
+import ru.mygrafik.app.domain.Availability
+import ru.mygrafik.app.domain.TierMode
+import java.time.YearMonth
 import ru.mygrafik.app.data.ThemeMode
 import androidx.lifecycle.ViewModelProvider
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -164,6 +170,38 @@ class ScheduleScreenTest {
             assertEquals((sizes.first().right - sizes.first().left).value, (size.right - size.left).value, 0.5f)
             assertEquals((sizes.first().bottom - sizes.first().top).value, (size.bottom - size.top).value, 0.5f)
         }
+    }
+
+    @Test fun configureBonusesAndReadNetPay() {
+        val app = ApplicationProvider.getApplicationContext<WorkScheduleApp>()
+        val date = LocalDate.of(2088, 1, 1)
+        val period = YearMonth.from(date)
+        val time = ShiftTime(540, 1020, 0, false, 50_000)
+        runBlocking {
+            app.repository.saveBonusRules(period, BonusRules())
+            app.repository.save(Shift(date, time, time))
+        }
+        val vm = compose.runOnIdle { ViewModelProvider(compose.activity)[ScheduleViewModel::class.java] }
+        compose.runOnUiThread { vm.selectDate(date) }
+        compose.waitUntil(5_000) { !vm.state.value.loading && vm.state.value.selectedDate == date }
+        compose.onNodeWithContentDescription("Расчёт зарплаты").performClick()
+        compose.onNodeWithText("Настроить премии").performScrollTo().performClick()
+        compose.onNodeWithText("Условия надёжности выполнены").performScrollTo().performClick()
+        compose.onNodeWithText("Полные · до 10 000 ₽").performScrollTo().performClick()
+        compose.onNodeWithText("Часы нормы").performScrollTo().performTextReplacement("160")
+        compose.onNodeWithText("Сумма всех достигнутых порогов").performScrollTo().performClick()
+        compose.onNodeWithText("Добавить порог").performScrollTo().performClick()
+        compose.onNodeWithText("От, ч").performScrollTo().performTextReplacement("8")
+        compose.onNodeWithText("Премия, ₽").performScrollTo().performTextReplacement("1000")
+        compose.onNodeWithText("Сохранить премии").performScrollTo().performSemanticsAction(SemanticsActions.OnClick) { it() }
+        compose.waitUntil(5_000) { vm.state.value.rules.tiers.isNotEmpty() }
+        val state = vm.state.value
+        assertEquals(Availability.FULL, state.rules.availability)
+        assertEquals(TierMode.SUM, state.rules.tierMode)
+        assertEquals(478_500L, state.payroll!!.netKopecks!!)
+        compose.onNode(hasText(formatMoney(478_500)) and hasAnyAncestor(hasScrollAction())).performScrollTo().assertIsDisplayed()
+        compose.activityRule.scenario.recreate()
+        compose.onNode(hasText(formatMoney(478_500)) and hasAnyAncestor(hasScrollAction())).performScrollTo().assertIsDisplayed()
     }
 
     private fun pickTime(description: String, hour: Int, minute: Int) {

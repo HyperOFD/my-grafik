@@ -57,6 +57,8 @@ fun ScheduleScreen(vm: ScheduleViewModel, mode: ThemeMode) {
     var editor by rememberSaveable { mutableStateOf<String?>(null) }
     var editorDate by rememberSaveable { mutableStateOf("") }
     var deleteDate by rememberSaveable { mutableStateOf<String?>(null) }
+    var salary by rememberSaveable { mutableStateOf(false) }
+    var bonusEditor by rememberSaveable { mutableStateOf(false) }
     var details by rememberSaveable { mutableStateOf(false) }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) {
         if (it != null) vm.exportBackup(it)
@@ -94,7 +96,7 @@ fun ScheduleScreen(vm: ScheduleViewModel, mode: ThemeMode) {
                         Column(Modifier.weight(1f).align(Alignment.CenterVertically),
                             verticalArrangement = Arrangement.spacedBy(if (compact) Layout.small else Layout.gap)) {
                             AppHeader(busy, showSettings)
-                            MonthSummary(state, compact)
+                            MonthSummary(state, compact) { salary = true }
                             day()
                         }
                     }
@@ -107,7 +109,7 @@ fun ScheduleScreen(vm: ScheduleViewModel, mode: ThemeMode) {
                             HorizontalDivider()
                         }
                         MonthHeader(state, busy, vm::changeMonth, compact, onSettings = if (compact) showSettings else null)
-                        MonthSummary(state, compact)
+                        MonthSummary(state, compact) { salary = true }
                         Spacer(Modifier.height(if (compact) Layout.space else Layout.inset))
                         Calendar(state, !busy && !state.loading, vm::selectDate, Modifier.weight(1f))
                         CalendarLegend(busy) { vm.selectDate(LocalDate.now()) }
@@ -119,6 +121,19 @@ fun ScheduleScreen(vm: ScheduleViewModel, mode: ThemeMode) {
         }
     }
 
+    if ((salary || bonusEditor) && !state.loading) {
+        ModalBottomSheet(onDismissRequest = { if (!busy) { salary = false; bonusEditor = false } },
+            containerColor = MaterialTheme.colorScheme.surface,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+            if (bonusEditor) {
+                BonusEditor(state.month, state.rules, busy) { rules ->
+                    vm.saveBonusRules(state.month, rules) { bonusEditor = false }
+                }
+            } else {
+                PayrollDetails(state) { bonusEditor = true }
+            }
+        }
+    }
     if (details && !state.loading) {
         ModalBottomSheet(onDismissRequest = { if (!busy) details = false }, containerColor = MaterialTheme.colorScheme.surface, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 24.dp)) {
@@ -159,7 +174,7 @@ fun ScheduleScreen(vm: ScheduleViewModel, mode: ThemeMode) {
         AlertDialog(onDismissRequest = vm::cancelRestore,
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             title = { Text("Восстановить данные?", style = MaterialTheme.typography.headlineSmall) },
-            text = { Text("Смен в копии: ${copy.shifts.size}. Все текущие смены и ставка по умолчанию будут заменены данными из файла. Это действие нельзя отменить.") },
+            text = { Text("Смен в копии: ${copy.shifts.size}. Смены, ставка и условия премий будут заменены данными из файла. Это действие нельзя отменить.") },
             confirmButton = { TextButton(enabled = !busy, onClick = vm::restoreBackup) { Text("Заменить данные") } },
             dismissButton = { TextButton(enabled = !busy, onClick = vm::cancelRestore) { Text("Отмена") } })
     }
@@ -197,7 +212,7 @@ private fun SelectedDay(state: ScheduleState, busy: Boolean, onPlan: () -> Unit,
 }
 
 @Composable
-private fun DetailRow(label: String, value: String) {
+internal fun DetailRow(label: String, value: String) {
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     Row(Modifier.fillMaxWidth().padding(vertical = Layout.space), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
@@ -383,7 +398,7 @@ private fun SettingsSheet(defaultRate: Long, busy: Boolean, mode: ThemeMode, onT
         PrimaryAction("Сохранить ставку", !busy && parsed != null, { parsed?.let(onSaveRate) })
         HorizontalDivider(Modifier.padding(vertical = Layout.small))
         Text("Резервная копия", style = MaterialTheme.typography.titleLarge)
-        Text("Сохраните смены и ставку в файл для переноса или восстановления.", color = MaterialTheme.colorScheme.onSurfaceVariant,
+        Text("Сохраните смены, ставку и условия премий в файл для переноса или восстановления.", color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodyMedium)
         Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerLow) {
             Column {
@@ -392,7 +407,7 @@ private fun SettingsSheet(defaultRate: Long, busy: Boolean, mode: ThemeMode, onT
                 BackupAction("Восстановить из файла", Icons.Outlined.FileDownload, !busy, onImport)
             }
         }
-        Text("Мой график · 0.1.5", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+        Text("Мой график · 0.1.6", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
     }
 }
 

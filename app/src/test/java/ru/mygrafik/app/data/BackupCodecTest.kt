@@ -1,11 +1,11 @@
 package ru.mygrafik.app.data
 
+import ru.mygrafik.app.domain.*
+import java.time.YearMonth
 import java.time.LocalDate
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
-import ru.mygrafik.app.domain.Shift
-import ru.mygrafik.app.domain.ShiftTime
 
 class BackupCodecTest {
     private val shift = Shift(LocalDate.of(2026, 11, 5), ShiftTime(540, 1080, 60, false, 45_050),
@@ -22,7 +22,21 @@ class BackupCodecTest {
         }
     }
     @Test fun unknownVersionIsRejected() {
-        assertThrows(IllegalArgumentException::class.java) { BackupCodec.decode(mutated { it.put("version", 2) }) }
+        assertThrows(IllegalArgumentException::class.java) { BackupCodec.decode(mutated { it.put("version", 3) }) }
+    }
+    @Test fun v1RestoresShiftsWithoutBonusRules() {
+        val old = mutated { it.put("version", 1); it.remove("bonusRules") }
+        assertEquals(Backup(listOf(shift), 45_050), BackupCodec.decode(old))
+    }
+    @Test fun v2PreservesRulesForEachMonthAndRejectsBrokenThresholds() {
+        val rules = BonusRules(true, Availability.FULL, 9570, TierMode.SUM, listOf(BonusTier(80, 300_050)))
+        val month = YearMonth.from(shift.date)
+        val backup = Backup(listOf(shift), 45_050, mapOf(month to rules))
+        val json = JSONObject(BackupCodec.encode(backup))
+        assertEquals(backup, BackupCodec.decode(json.toString()))
+        json.getJSONObject("bonusRules").getJSONObject(month.toString()).getJSONArray("tiers")
+            .getJSONObject(0).put("hours", 80.5)
+        assertThrows(IllegalArgumentException::class.java) { BackupCodec.decode(json.toString()) }
     }
     @Test fun wrongApplicationIsRejected() {
         assertThrows(IllegalArgumentException::class.java) { BackupCodec.decode(mutated { it.put("format", "other") }) }

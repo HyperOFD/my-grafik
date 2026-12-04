@@ -34,7 +34,6 @@ import androidx.compose.ui.unit.dp
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import ru.mygrafik.app.domain.Shift
-import ru.mygrafik.app.domain.actualTotals
 
 private val monthName = DateTimeFormatter.ofPattern("LLLL", Russian)
 private val spokenDate = DateTimeFormatter.ofPattern("d MMMM yyyy", Russian)
@@ -79,16 +78,20 @@ internal fun MonthHeader(state: ScheduleState, busy: Boolean, onChange: (Long) -
 }
 
 @Composable
-internal fun MonthSummary(state: ScheduleState, compact: Boolean) {
-    val totals = state.shifts.actualTotals()
+internal fun MonthSummary(state: ScheduleState, compact: Boolean, onOpen: () -> Unit) {
+    val pay = state.payroll
     val shortLabels = compact && LocalDensity.current.fontScale > 1.5f
-    Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.medium) {
+    Surface(onClick = onOpen, enabled = pay != null, color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = MaterialTheme.shapes.medium) {
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)
             .padding(horizontal = if (compact) Layout.gap else Layout.inset, vertical = if (compact) Layout.space else Layout.gap),
             horizontalArrangement = Arrangement.spacedBy(if (compact) Layout.space else Layout.inset)) {
-            Total(if (shortLabels) "Часы" else "Отработано", if (state.loading) "—" else formatDuration(totals.paidMinutes), compact, Modifier.weight(1f))
+            Total(if (shortLabels) "Часы" else "Отработано", pay?.let { formatDuration(it.worked.paidMinutes) } ?: "—", compact, Modifier.weight(1f))
             VerticalDivider(Modifier.fillMaxHeight(), color = MaterialTheme.colorScheme.outlineVariant)
-            Total(if (shortLabels) "Доход" else "Заработано", if (state.loading) "—" else formatMoney(totals.earningsKopecks), compact, Modifier.weight(1.2f))
+            Total(if (state.month.year >= 2025) "На руки ≈" else "Начислено",
+                pay?.let { formatMoney(it.netKopecks ?: it.grossKopecks) } ?: "—", compact, Modifier.weight(1.2f))
+            Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "Расчёт зарплаты",
+                Modifier.size(20.dp).align(Alignment.CenterVertically), tint = MaterialTheme.colorScheme.primary)
         }
     }
 }

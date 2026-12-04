@@ -17,6 +17,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
@@ -28,6 +30,9 @@ import ru.mygrafik.app.WorkScheduleApp
 import ru.mygrafik.app.data.Backup
 import ru.mygrafik.app.data.ThemeMode
 import ru.mygrafik.app.data.BackupCodec
+import ru.mygrafik.app.domain.BonusRules
+import ru.mygrafik.app.domain.Payroll
+import ru.mygrafik.app.domain.calculatePayroll
 import ru.mygrafik.app.domain.Shift
 import ru.mygrafik.app.domain.ShiftTime
 
@@ -36,6 +41,8 @@ data class ScheduleState(
     val shifts: List<Shift> = emptyList(),
     val defaultRate: Long = 50_000,
     val loading: Boolean = true,
+    val payroll: Payroll? = null,
+    val rules: BonusRules = BonusRules(),
 ) {
     val month: YearMonth get() = YearMonth.from(selectedDate)
     val selectedShift: Shift? get() = shifts.find { it.date == selectedDate }
@@ -55,19 +62,29 @@ class ScheduleViewModel(application: Application, private val savedStateHandle: 
     val theme = app.settings.theme
     val amoled = app.settings.amoled.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
-    private val shifts = selectedDate.map { YearMonth.from(it) }.distinctUntilChanged()
+    private val monthState = selectedDate.map { YearMonth.from(it) }.distinctUntilChanged()
         .flatMapLatest { month ->
-            app.repository.observeMonth(month).map<List<Shift>, List<Shift>?> { it }
-                .onStart { emit(null) }
+            val empty = ScheduleState(selectedDate = month.atDay(1))
+            app.repository.observePayrollInputs(month).map { (shifts, rules) ->
+                empty.copy(shifts = shifts.filter { YearMonth.from(it.date) == month }, loading = false,
+                    payroll = calculatePayroll(month, shifts, rules), rules = rules[month] ?: BonusRules())
+            }.flowOn(Dispatchers.Default)
+                .onStart { emit(empty) }
                 .catch { error ->
                     if (error is CancellationException) throw error
-                    messageChannel.send("Не удалось прочитать смены. Перезапустите приложение.")
-                    emit(null)
+                    messageChannel.send("Не удалось прочитать данные месяца. Перезапустите приложение.")
+                    emit(empty)
                 }
         }
-    val state = combine(selectedDate, shifts, settingsRate) { date, rows, rate ->
-        ScheduleState(date, rows.orEmpty().filter { YearMonth.from(it.date) == YearMonth.from(date) }, rate, rows == null)
+    val state = combine(selectedDate, monthState, settingsRate) { date, snapshot, rate ->
+        if (snapshot.month == YearMonth.from(date)) snapshot.copy(selectedDate = date, defaultRate = rate)
+        else ScheduleState(selectedDate = date, defaultRate = rate)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ScheduleState(selectedDate = selectedDate.value))
+
+    fun saveBonusRules(month: YearMonth, rules: BonusRules, onSaved: () -> Unit) = operation {
+        app.repository.saveBonusRules(month, rules)
+        onSaved()
+    }
 
     fun selectDate(date: LocalDate) {
         if (date.year in 1900..2100 && !busy.value) {
@@ -115,7 +132,7 @@ class ScheduleViewModel(application: Application, private val savedStateHandle: 
 
     fun exportBackup(uri: Uri) = operation {
         withContext(Dispatchers.IO) {
-            val text = BackupCodec.encode(Backup(app.repository.all(), settingsRate.value))
+            val text = BackupCodec.encode(app.repository.backup(app.settings.defaultRate.first()))
             require(text.toByteArray(Charsets.UTF_8).size <= BackupCodec.MAX_BYTES) { "Копия превышает 8 МБ" }
             val stream = requireNotNull(app.contentResolver.openOutputStream(uri, "wt")) { "Не удалось открыть файл" }
             stream.bufferedWriter(Charsets.UTF_8).use { it.write(text) }
@@ -147,9 +164,9 @@ class ScheduleViewModel(application: Application, private val savedStateHandle: 
     fun restoreBackup() {
         val backup = pendingBackup.value ?: return
         operation {
-            app.repository.replaceAll(backup.shifts)
-            pendingBackup.value = null
+            app.repository.replaceAll(backup.shifts, backup.bonusRules)
             app.settings.setDefaultRate(backup.defaultRateKopecks)
+            pendingBackup.value = null
             messageChannel.send("Восстановлено смен: ${backup.shifts.size}")
         }
     }
