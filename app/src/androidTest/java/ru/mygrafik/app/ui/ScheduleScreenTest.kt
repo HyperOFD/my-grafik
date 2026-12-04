@@ -1,0 +1,184 @@
+package ru.mygrafik.app.ui
+
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.state.ToggleableState
+import androidx.lifecycle.ViewModelProvider
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.espresso.Espresso.onView
+import androidx.test.espresso.UiController
+import androidx.test.espresso.ViewAction
+import androidx.test.espresso.action.ViewActions.click
+import androidx.test.espresso.matcher.ViewMatchers.isAssignableFrom
+import androidx.test.espresso.matcher.ViewMatchers.withId
+import android.view.View
+import android.widget.TimePicker
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
+import org.hamcrest.Matcher
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import ru.mygrafik.app.MainActivity
+import ru.mygrafik.app.WorkScheduleApp
+import java.time.LocalDate
+import ru.mygrafik.app.domain.Shift
+import ru.mygrafik.app.domain.ShiftTime
+
+@RunWith(AndroidJUnit4::class)
+class ScheduleScreenTest {
+    @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+    @Test fun calendarAndSettingsAreAccessible() {
+        compose.onNodeWithContentDescription("Следующий месяц").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Настройки и резервная копия").performClick()
+        compose.onNodeWithText("Резервная копия").assertIsDisplayed()
+        compose.onNodeWithText("Сохранить копию в файл").assertExists()
+        compose.onNodeWithText("Восстановить из файла").assertExists()
+    }
+
+    @Test fun amoledThemeCanBeEnabledAndPersistsAfterRecreation() {
+        val app = ApplicationProvider.getApplicationContext<WorkScheduleApp>()
+        runBlocking { app.settings.setAmoled(false) }
+        compose.onNodeWithContentDescription("Настройки и резервная копия").performClick()
+        compose.onNodeWithText("AMOLED-тема").assertIsOff().performClick()
+        compose.waitUntil(5_000) { runBlocking { app.settings.amoled.first() } }
+        compose.onNodeWithText("AMOLED-тема").assertIsOn()
+        compose.activityRule.scenario.recreate()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText("AMOLED-тема").fetchSemanticsNodes().any {
+                it.config[SemanticsProperties.ToggleableState] == ToggleableState.On
+            }
+        }
+        compose.onNodeWithText("AMOLED-тема").assertIsOn().performClick()
+        compose.waitUntil(5_000) { !runBlocking { app.settings.amoled.first() } }
+        compose.onNodeWithText("AMOLED-тема").assertIsOff()
+    }
+
+    @Test fun confirmFromPlanWithDefaultBreakThenEditAndRetainFact() {
+        val app = ApplicationProvider.getApplicationContext<WorkScheduleApp>()
+        val date = LocalDate.of(2099, 5, 8)
+        runBlocking { app.repository.delete(date) }
+        compose.runOnUiThread {
+            ViewModelProvider(compose.activity)[ScheduleViewModel::class.java].selectDate(date)
+        }
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText("Запланировать смену").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("Запланировать смену").performClick()
+        compose.onNodeWithText("Перерыв, мин").assertTextContains("30")
+        pickTime("Начало смены", 9, 0)
+        pickTime("Конец смены", 18, 0)
+        compose.onNodeWithText("Перерыв, мин").performTextReplacement("60")
+        compose.onNodeWithText("Ставка, ₽/ч").performTextReplacement("500")
+        compose.onNodeWithText("Сохранить").performScrollTo().performSemanticsAction(SemanticsActions.OnClick) { it() }
+        compose.waitUntil(5_000) { runBlocking { app.repository.find(date) != null } }
+        compose.onNodeWithText("Подтвердить смену").performClick()
+        compose.onAllNodesWithText("Указать").assertCountEquals(0)
+        compose.onNodeWithText("09:00").assertIsDisplayed()
+        compose.onNodeWithText("18:00").assertIsDisplayed()
+        compose.onNodeWithText("Перерыв, мин").assertTextContains("30")
+        compose.onNodeWithText("Подтвердить").performScrollTo().performSemanticsAction(SemanticsActions.OnClick) { it() }
+        compose.waitUntil(5_000) { runBlocking { app.repository.find(date)?.fact != null } }
+        val confirmed = runBlocking { app.repository.find(date)!! }
+        assertEquals(540, confirmed.fact!!.startMinute)
+        assertEquals(1080, confirmed.fact.endMinute)
+        assertEquals(30, confirmed.fact.breakMinutes)
+        assertEquals(60, confirmed.plan.breakMinutes)
+        compose.onNodeWithText("Изменить факт").performClick()
+        pickTime("Начало смены", 10, 0)
+        compose.onNodeWithText("Перерыв, мин").performTextReplacement("45")
+        compose.onNodeWithText("Сохранить").performScrollTo().performSemanticsAction(SemanticsActions.OnClick) { it() }
+        compose.waitUntil(5_000) { runBlocking { app.repository.find(date)?.fact?.breakMinutes == 45 } }
+        val saved = runBlocking { app.repository.find(date)!! }
+        assertEquals(540, saved.plan.startMinute)
+        assertNotNull(saved.fact)
+        assertEquals(435, saved.fact!!.paidMinutes)
+        assertEquals(362_500L, saved.fact.earningsKopecks)
+        compose.activityRule.scenario.recreate()
+        compose.onNodeWithText("Изменить факт").assertIsDisplayed()
+        assertEquals(saved, runBlocking { app.repository.find(date) })
+        compose.onNodeWithText("Изменить факт").performClick()
+        compose.onNodeWithText("10:00").assertIsDisplayed()
+        compose.onNodeWithText("Перерыв, мин").assertTextContains("45")
+    }
+
+    @Test fun sixWeekCalendarAndActionsFitWithoutScrolling() {
+        val app = ApplicationProvider.getApplicationContext<WorkScheduleApp>()
+        val date = LocalDate.of(2026, 11, 5)
+        val time = ShiftTime(540, 1080, 30, false, 50_000)
+        runBlocking { app.repository.save(Shift(date, time, time.copy(startMinute = 600))) }
+        compose.runOnUiThread { ViewModelProvider(compose.activity)[ScheduleViewModel::class.java].selectDate(date) }
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Изменить факт").fetchSemanticsNodes().isNotEmpty() }
+        compose.onAllNodes(hasScrollAction()).assertCountEquals(0)
+        compose.onNodeWithTag("calendar-day-5").assertTextContains("7,5")
+        val screen = compose.onNodeWithTag("main-screen").getUnclippedBoundsInRoot()
+        for (day in 1..30) {
+            val cell = compose.onNodeWithTag("calendar-day-$day")
+            cell.assertIsDisplayed()
+            val bounds = cell.getUnclippedBoundsInRoot()
+            assertTrue("Day $day must fit vertically", bounds.top >= screen.top && bounds.bottom <= screen.bottom)
+            assertTrue("Day $day must fit horizontally", bounds.left >= screen.left && bounds.right <= screen.right)
+        }
+        val action = compose.onNodeWithText("Изменить факт")
+        action.assertIsDisplayed()
+        assertTrue(action.getUnclippedBoundsInRoot().bottom <= screen.bottom)
+        compose.onNodeWithContentDescription("Подробности смены").performClick()
+        compose.onNodeWithText("Перерыв").assertIsDisplayed()
+        compose.onNodeWithText("Изменить план").assertExists()
+        compose.onNodeWithContentDescription("Удалить смену").assertExists()
+    }
+
+    @Test fun dayCellsKeepSameSizeAcrossFourFiveAndSixWeekMonths() {
+        val sizes = listOf(LocalDate.of(2026, 11, 1), LocalDate.of(2026, 12, 1), LocalDate.of(2027, 2, 1)).map { date ->
+            compose.runOnUiThread { ViewModelProvider(compose.activity)[ScheduleViewModel::class.java].selectDate(date) }
+            compose.waitUntil(5_000) {
+                compose.onAllNodesWithText("Запланировать смену").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithTag("calendar-day-1").assertIsDisplayed()
+            compose.onAllNodes(hasScrollAction()).assertCountEquals(0)
+            val first = compose.onNodeWithTag("calendar-day-1").getUnclippedBoundsInRoot()
+            val last = compose.onNodeWithTag("calendar-day-${date.lengthOfMonth()}").getUnclippedBoundsInRoot()
+            assertEquals((first.right - first.left).value, (last.right - last.left).value, 0.5f)
+            assertEquals((first.bottom - first.top).value, (last.bottom - last.top).value, 0.5f)
+            first
+        }
+        sizes.drop(1).forEach { size ->
+            assertEquals((sizes.first().right - sizes.first().left).value, (size.right - size.left).value, 0.5f)
+            assertEquals((sizes.first().bottom - sizes.first().top).value, (size.bottom - size.top).value, 0.5f)
+        }
+    }
+
+    private fun pickTime(description: String, hour: Int, minute: Int) {
+        compose.onNodeWithContentDescription(description).performClick()
+        onView(isAssignableFrom(TimePicker::class.java)).perform(object : ViewAction {
+            override fun getConstraints(): Matcher<View> = isAssignableFrom(TimePicker::class.java)
+            override fun getDescription() = "Set 24-hour time"
+            override fun perform(controller: UiController, view: View) {
+                (view as TimePicker).hour = hour
+                view.minute = minute
+                controller.loopMainThreadUntilIdle()
+            }
+        })
+        onView(withId(android.R.id.button1)).perform(click())
+    }
+}
