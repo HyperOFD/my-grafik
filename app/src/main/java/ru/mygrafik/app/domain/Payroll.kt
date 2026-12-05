@@ -6,57 +6,40 @@ enum class Availability(val limitKopecks: Long) {
     NONE(0), ANY(1_700_000), FULL(1_000_000)
 }
 
-enum class TierMode { HIGHEST, SUM }
-
-data class BonusTier(val hours: Int, val kopecks: Long) {
-    init {
-        require(hours in 1..744 && kopecks in 1..1_000_000_000L) { "Некорректный порог или сумма премии" }
-    }
-}
-
 /** Eligibility and the production-calendar norm refer to this particular month. */
 data class BonusRules(
     val reliabilityEligible: Boolean = false,
     val availability: Availability = Availability.NONE,
     val normMinutes: Int = 0,
-    val tierMode: TierMode = TierMode.HIGHEST,
-    val tiers: List<BonusTier> = emptyList(),
 ) {
     init {
         require(normMinutes in 0..(744 * 60) && (availability == Availability.NONE || normMinutes > 0)) {
             "Укажите норму часов за месяц"
         }
-        require(tiers.distinctBy { it.hours }.size == tiers.size) { "Пороги часов должны различаться" }
     }
 }
 
 data class Payroll(
-    val worked: MonthTotals,
+    val worked: WorkTotals,
     val reliability: Long,
     val availability: Long,
-    val extra: Long,
     val taxKopecks: Long?,
 ) {
-    val grossKopecks: Long get() = worked.earningsKopecks + reliability + availability + extra
+    val grossKopecks: Long get() = worked.totalKopecks + reliability + availability
     val netKopecks: Long? get() = taxKopecks?.let { grossKopecks - it }
 }
 
-private fun monthlyPay(totals: MonthTotals, rules: BonusRules): Payroll {
+private fun monthlyPay(totals: WorkTotals, rules: BonusRules): Payroll {
     val minutes = totals.paidMinutes
     val reliability = if (rules.reliabilityEligible && minutes >= 50 * 60) {
-        (totals.earningsKopecks * 15 + 50) / 100
+        (totals.baseKopecks * 15 + 50) / 100
     } else 0L
     val availability = when {
         rules.availability == Availability.NONE || minutes == 0 -> 0L
         minutes >= rules.normMinutes - 120 -> rules.availability.limitKopecks
         else -> (rules.availability.limitKopecks * minutes + rules.normMinutes / 2) / rules.normMinutes
     }
-    val earned = rules.tiers.filter { minutes >= it.hours * 60 }
-    val extra = when (rules.tierMode) {
-        TierMode.HIGHEST -> earned.maxByOrNull { it.hours }?.kopecks ?: 0L
-        TierMode.SUM -> earned.sumOf { it.kopecks }
-    }
-    return Payroll(totals, reliability, availability, extra, null)
+    return Payroll(totals, reliability, availability, null)
 }
 
 // Annual ordinary employment income of a Russian tax resident, from 2025.
@@ -78,9 +61,24 @@ internal fun annualTaxKopecks(income: Long): Long {
 }
 
 fun calculatePayroll(month: YearMonth, shifts: List<Shift>, rules: Map<YearMonth, BonusRules>): Payroll {
-    val byMonth = shifts.filter { it.fact != null && it.date.year == month.year }
-        .groupBy { YearMonth.from(it.date) }
-    fun payFor(period: YearMonth) = monthlyPay(byMonth[period].orEmpty().actualTotals(), rules[period] ?: BonusRules())
+    val byMonth = mutableMapOf<YearMonth, WorkTotals>()
+    fun add(period: YearMonth, totals: WorkTotals) {
+        if (period.year == month.year && period <= month) {
+            byMonth[period] = (byMonth[period] ?: WorkTotals()) + totals
+        }
+    }
+    for (shift in shifts) {
+        val time = shift.fact ?: continue
+        val period = YearMonth.from(shift.date)
+        if (time.overnight && shift.date.dayOfMonth == period.lengthOfMonth()) {
+            val firstDay = time.totalsUntil(MINUTES_PER_DAY)
+            add(period, firstDay)
+            add(period.plusMonths(1), time.totals - firstDay)
+        } else {
+            add(period, time.totals)
+        }
+    }
+    fun payFor(period: YearMonth) = monthlyPay(byMonth[period] ?: WorkTotals(), rules[period] ?: BonusRules())
     val current = payFor(month)
     if (month.year < 2025) return current
     val earlier = byMonth.keys.filter { it < month }.sumOf { payFor(it).grossKopecks }

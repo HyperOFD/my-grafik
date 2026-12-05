@@ -3,6 +3,9 @@ package ru.mygrafik.app.data
 import org.json.JSONArray
 import org.json.JSONObject
 import ru.mygrafik.app.domain.Shift
+import ru.mygrafik.app.domain.migratedMorningRate
+import ru.mygrafik.app.domain.MIN_NIGHT_BASIS_POINTS
+import ru.mygrafik.app.domain.validateSchedule
 import ru.mygrafik.app.domain.ShiftTime
 import ru.mygrafik.app.domain.BonusRules
 import java.time.YearMonth
@@ -23,7 +26,7 @@ object BackupCodec {
         }
         val rules = JSONObject()
         backup.bonusRules.forEach { (month, value) -> rules.put(month.toString(), value.toJson()) }
-        return JSONObject().put("format", FORMAT).put("version", 2).put("bonusRules", rules)
+        return JSONObject().put("format", FORMAT).put("version", 4).put("bonusRules", rules)
             .put("defaultRateKopecks", backup.defaultRateKopecks).put("shifts", entries).toString(2)
     }
 
@@ -32,18 +35,17 @@ object BackupCodec {
         val root = JSONObject(text)
         require(root.getString("format") == FORMAT) { "Это не резервная копия «Мой график»" }
         val version = root.strictLong("version")
-        require(version in 1L..2L) { "Версия резервной копии не поддерживается" }
+        require(version in 1L..4L) { "Версия резервной копии не поддерживается" }
         val rate = root.strictLong("defaultRateKopecks")
         require(rate in 0..ShiftTime.MAX_RATE_KOPECKS) { "Некорректная ставка в копии" }
         val entries = root.getJSONArray("shifts")
         require(entries.length() <= 73_414) { "Слишком много смен" }
         val shifts = (0 until entries.length()).map { index ->
             val entry = entries.getJSONObject(index)
-            Shift(LocalDate.parse(entry.getString("date")), decodeTime(entry.getJSONObject("plan")),
-                if (entry.isNull("fact")) null else decodeTime(entry.getJSONObject("fact")))
-                .also { it.validate() }
+            Shift(LocalDate.parse(entry.getString("date")), decodeTime(entry.getJSONObject("plan"), version),
+                if (entry.isNull("fact")) null else decodeTime(entry.getJSONObject("fact"), version))
         }
-        require(shifts.map { it.date }.distinct().size == shifts.size) { "В копии повторяются даты" }
+        validateSchedule(shifts)
         val rules = if (version == 1L) emptyMap() else {
             val data = root.getJSONObject("bonusRules")
             data.keys().asSequence().associate { key ->
@@ -58,10 +60,22 @@ object BackupCodec {
     private fun encodeTime(t: ShiftTime) = JSONObject().put("startMinute", t.startMinute)
         .put("endMinute", t.endMinute).put("breakMinutes", t.breakMinutes)
         .put("paidBreak", t.paidBreak).put("rateKopecks", t.rateKopecks)
-    private fun decodeTime(o: JSONObject): ShiftTime {
+        .put("breakStartMinute", t.breakStartMinute ?: JSONObject.NULL)
+        .put("eveningBasisPoints", t.eveningBasisPoints).put("morningBasisPoints", t.morningBasisPoints)
+    private fun decodeTime(o: JSONObject, version: Long): ShiftTime {
         require(o.get("paidBreak") is Boolean) { "Некорректный тип перерыва" }
-        return ShiftTime(o.strictInt("startMinute"), o.strictInt("endMinute"),
-            o.strictInt("breakMinutes"), o.getBoolean("paidBreak"), o.strictLong("rateKopecks"))
+        val start = o.strictInt("startMinute")
+        val end = o.strictInt("endMinute")
+        require(version >= 3 || start < end) { "Некорректное время смены в старой копии" }
+        val eveningRate = when (version) {
+            1L, 2L -> MIN_NIGHT_BASIS_POINTS
+            3L -> o.strictInt("nightBasisPoints")
+            else -> o.strictInt("eveningBasisPoints")
+        }
+        return ShiftTime(start, end,
+            o.strictInt("breakMinutes"), o.getBoolean("paidBreak"), o.strictLong("rateKopecks"),
+            if (version < 3 || o.isNull("breakStartMinute")) null else o.strictInt("breakStartMinute"),
+            eveningRate, if (version < 4) migratedMorningRate(eveningRate) else o.strictInt("morningBasisPoints"))
     }
 }
 

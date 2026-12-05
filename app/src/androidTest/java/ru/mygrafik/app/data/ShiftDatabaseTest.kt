@@ -5,7 +5,6 @@ import androidx.room.testing.MigrationTestHelper
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Rule
 import ru.mygrafik.app.domain.BonusRules
-import ru.mygrafik.app.domain.BonusTier
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.flow.first
@@ -37,7 +36,7 @@ class ShiftDatabaseTest {
         migration.createDatabase(name, 1).use { old ->
             old.execSQL("INSERT INTO shifts VALUES ('2026-11-05', 540, 1080, 60, 0, 50000, 540, 1080, 30, 0, 50000)")
         }
-        migration.runMigrationsAndValidate(name, 2, true).use { migrated ->
+        migration.runMigrationsAndValidate(name, 4, true).use { migrated ->
             migrated.query("SELECT fact_breakMinutes FROM shifts WHERE date = '2026-11-05'").use {
                 assertTrue(it.moveToFirst())
                 assertEquals(30, it.getInt(0))
@@ -46,9 +45,27 @@ class ShiftDatabaseTest {
         }
     }
 
+    @Test fun oldDatabaseRecalculatesAfterMidnightWhilePreservingHigherRates() = runBlocking {
+        val name = "single-night-rate"
+        migration.createDatabase(name, 3).use { old ->
+            old.execSQL("""INSERT INTO shifts (date, plan_startMinute, plan_endMinute, plan_breakMinutes,
+                plan_paidBreak, plan_rateKopecks, plan_nightBasisPoints,
+                fact_startMinute, fact_endMinute, fact_breakMinutes, fact_paidBreak, fact_rateKopecks, fact_nightBasisPoints)
+                VALUES ('2026-11-05', 1320, 360, 0, 0, 50000, 2000, 1320, 360, 0, 0, 50000, 5000)""")
+        }
+        val migrated = Room.databaseBuilder(ApplicationProvider.getApplicationContext(), ShiftDatabase::class.java, name).build()
+        try {
+            val entry = ShiftRepository(migrated).find(date)!!
+            assertEquals(540_000L, entry.plan.earningsKopecks)
+            assertEquals(600_000L, entry.fact!!.earningsKopecks)
+        } finally {
+            migrated.close()
+        }
+    }
+
     @Test fun backupAndRestoreIncludeMonthlyRules() = runBlocking {
         val month = YearMonth.from(date)
-        val rules = BonusRules(tiers = listOf(BonusTier(8, 200_000)))
+        val rules = BonusRules(reliabilityEligible = true)
         repository.saveBonusRules(month, rules)
         repository.save(Shift(date, plan, plan))
         val backup = repository.backup(50_000)
@@ -68,6 +85,18 @@ class ShiftDatabaseTest {
         assertEquals(plan, rows.single().plan)
         assertEquals(fact, rows.single().fact)
     }
+    @Test fun yearQueryIncludesPreviousNightAndRejectsOverlaps() = runBlocking {
+        val lastDay = LocalDate.of(2026, 12, 31)
+        val night = ShiftTime(1320, 360, 30, false, 50_000, 90, 3500, 5500)
+        repository.save(Shift(lastDay, night, night))
+        val january = repository.observePayrollInputs(YearMonth.of(2027, 1)).first()
+        assertEquals(night, january.first.single().fact)
+        val next = Shift(lastDay.plusDays(1), plan.copy(startMinute = 359))
+        try { repository.save(next); fail("Overlapping plans should fail") } catch (_: IllegalArgumentException) { }
+        assertNull(repository.find(next.date))
+        repository.save(next.copy(plan = plan.copy(startMinute = 360)))
+    }
+
     @Test fun monthQueryExcludesAdjacentMonths() = runBlocking {
         repository.save(Shift(date, plan))
         repository.save(Shift(date.minusMonths(1), plan))

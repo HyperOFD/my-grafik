@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import ru.mygrafik.app.domain.Shift
+import ru.mygrafik.app.domain.MINUTES_PER_DAY
 
 private val monthName = DateTimeFormatter.ofPattern("LLLL", Russian)
 private val spokenDate = DateTimeFormatter.ofPattern("d MMMM yyyy", Russian)
@@ -108,7 +109,7 @@ private fun Total(label: String, value: String, compact: Boolean, modifier: Modi
 internal fun Calendar(state: ScheduleState, enabled: Boolean, onSelect: (LocalDate) -> Unit, modifier: Modifier) {
     val month = state.month
     val offset = month.atDay(1).dayOfWeek.value - 1
-    val entries = remember(state.shifts) { state.shifts.associateBy { it.date.dayOfMonth } }
+    val entries = remember(state.shifts) { state.shifts.associateBy { it.date } }
     val today = LocalDate.now()
     BoxWithConstraints(modifier.fillMaxWidth().testTag("month-calendar")) {
         val scale = LocalDensity.current.fontScale
@@ -131,7 +132,8 @@ internal fun Calendar(state: ScheduleState, enabled: Boolean, onSelect: (LocalDa
                         val day = week * 7 + column - offset + 1
                         if (day in 1..month.lengthOfMonth()) {
                             val date = month.atDay(day)
-                            DayCell(date, entries[day], date == state.selectedDate, date == today, showHours, daySize, enabled,
+                            val continuing = entries[date.minusDays(1)]?.takeIf { it.displayedTime.overnight && it.displayedTime.endMinute > 0 }
+                            DayCell(date, entries[date], continuing, date == state.selectedDate, date == today, showHours, daySize, enabled,
                                 { onSelect(date) }, Modifier.weight(1f).fillMaxHeight())
                         } else Spacer(Modifier.weight(1f))
                     }
@@ -142,14 +144,18 @@ internal fun Calendar(state: ScheduleState, enabled: Boolean, onSelect: (LocalDa
 }
 
 @Composable
-private fun DayCell(date: LocalDate, shift: Shift?, isSelected: Boolean, today: Boolean, showHours: Boolean, daySize: TextUnit,
+private fun DayCell(date: LocalDate, shift: Shift?, continuing: Shift?, isSelected: Boolean, today: Boolean, showHours: Boolean, daySize: TextUnit,
                     enabled: Boolean, onSelect: () -> Unit, modifier: Modifier) {
     val colors = MaterialTheme.colorScheme
-    val time = shift?.fact ?: shift?.plan
+    val time = shift?.displayedTime
+    val hasShift = shift != null || continuing != null
+    val carryMinutes = continuing?.displayedTime?.let { it.paidMinutes - it.totalsUntil(MINUTES_PER_DAY).paidMinutes } ?: 0
+    val minutes = carryMinutes + (time?.totalsUntil(MINUTES_PER_DAY)?.paidMinutes ?: 0)
+    val confirmed = hasShift && (shift == null || shift.fact != null) && (continuing == null || continuing.fact != null)
     val background by animateColorAsState(when {
         isSelected -> Terracotta
         today -> colors.primaryContainer
-        shift != null -> colors.surfaceContainerHighest
+        hasShift -> colors.surfaceContainerHighest
         else -> colors.surfaceContainerLow
     }, tween(120), label = "day selection")
     val ink = if (isSelected) OnTerracotta else if (today) colors.onPrimaryContainer else colors.onSurface
@@ -159,18 +165,18 @@ private fun DayCell(date: LocalDate, shift: Shift?, isSelected: Boolean, today: 
         .semantics(mergeDescendants = true) {
             selected = isSelected
             contentDescription = date.format(spokenDate) + (if (today) ", сегодня" else "") +
-                when { shift?.fact != null -> ", отработано ${formatDuration(shift.fact.paidMinutes)}"
-                    time != null -> ", план ${formatDuration(time.paidMinutes)}"
+                when { confirmed -> ", отработано ${formatDuration(minutes)}"
+                    hasShift -> ", по графику ${formatDuration(minutes)}"
                     else -> ", нет смены" }
         }, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-            if (!showHours && time != null) StatusDot(shift?.fact != null, marker)
+            if (!showHours && hasShift) StatusDot(confirmed, marker)
             Text(date.dayOfMonth.toString(), color = ink, style = MaterialTheme.typography.bodyMedium, fontSize = daySize, lineHeight = daySize * 1.15f, maxLines = 1)
         }
-        if (time != null && showHours) {
+        if (hasShift && showHours) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                StatusDot(shift?.fact != null, marker)
-                Text(calendarHours(time.paidMinutes), color = ink, style = MaterialTheme.typography.labelSmall)
+                StatusDot(confirmed, marker)
+                Text(calendarHours(minutes), color = ink, style = MaterialTheme.typography.labelSmall)
             }
         }
     }
@@ -201,7 +207,7 @@ internal fun CalendarLegend(busy: Boolean, onToday: () -> Unit) {
 }
 
 @Composable
-internal fun DaySummary(state: ScheduleState, busy: Boolean, compact: Boolean, onPlan: () -> Unit, onFact: () -> Unit, onDetails: () -> Unit) {
+internal fun DaySummary(state: ScheduleState, busy: Boolean, compact: Boolean, onPlan: () -> Unit, onFact: () -> Unit, onDetails: () -> Unit, onPrevious: () -> Unit) {
     val entry = state.selectedShift
     val time = entry?.fact ?: entry?.plan
     HorizontalDivider()
@@ -216,15 +222,21 @@ internal fun DaySummary(state: ScheduleState, busy: Boolean, compact: Boolean, o
         }
         if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
         else {
+            state.continuingShift?.let { previous ->
+                Text("Ночная смена до ${clock(previous.displayedTime.endMinute)} ↗",
+                    Modifier.clickable(onClickLabel = "Открыть начало смены", onClick = onPrevious),
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+            }
             if (time == null) {
-                Text("Свободный день", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (state.continuingShift == null) Text("Свободный день", style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (!compact) {
                     // Reserve the same line used for the break on working days.
                     Spacer(Modifier.height(with(LocalDensity.current) { MaterialTheme.typography.bodySmall.lineHeight.toDp() }))
                 }
             } else {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Layout.space)) {
-                    Text("${clock(time.startMinute)}–${clock(time.endMinute)}", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    Text(time.timeRange(), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                     Text(formatMoney(time.earningsKopecks), style = MaterialTheme.typography.titleSmall)
                 }
                 if (!compact) Text("${formatDuration(time.paidMinutes)} · перерыв ${time.breakMinutes} мин",

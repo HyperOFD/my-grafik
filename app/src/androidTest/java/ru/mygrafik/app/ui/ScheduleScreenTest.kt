@@ -17,7 +17,6 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import ru.mygrafik.app.domain.BonusRules
 import ru.mygrafik.app.domain.Availability
-import ru.mygrafik.app.domain.TierMode
 import java.time.YearMonth
 import ru.mygrafik.app.data.ThemeMode
 import androidx.lifecycle.ViewModelProvider
@@ -189,19 +188,42 @@ class ScheduleScreenTest {
         compose.onNodeWithText("Условия надёжности выполнены").performScrollTo().performClick()
         compose.onNodeWithText("Полные · до 10 000 ₽").performScrollTo().performClick()
         compose.onNodeWithText("Часы нормы").performScrollTo().performTextReplacement("160")
-        compose.onNodeWithText("Сумма всех достигнутых порогов").performScrollTo().performClick()
-        compose.onNodeWithText("Добавить порог").performScrollTo().performClick()
-        compose.onNodeWithText("От, ч").performScrollTo().performTextReplacement("8")
-        compose.onNodeWithText("Премия, ₽").performScrollTo().performTextReplacement("1000")
+        compose.onNodeWithText("Свои премии за часы").assertDoesNotExist()
         compose.onNodeWithText("Сохранить премии").performScrollTo().performSemanticsAction(SemanticsActions.OnClick) { it() }
-        compose.waitUntil(5_000) { vm.state.value.rules.tiers.isNotEmpty() }
+        compose.waitUntil(5_000) { vm.state.value.rules.availability == Availability.FULL }
         val state = vm.state.value
         assertEquals(Availability.FULL, state.rules.availability)
-        assertEquals(TierMode.SUM, state.rules.tierMode)
-        assertEquals(478_500L, state.payroll!!.netKopecks!!)
-        compose.onNode(hasText(formatMoney(478_500)) and hasAnyAncestor(hasScrollAction())).performScrollTo().assertIsDisplayed()
+        assertEquals(391_500L, state.payroll!!.netKopecks!!)
+        compose.onNode(hasText(formatMoney(391_500)) and hasAnyAncestor(hasScrollAction())).performScrollTo().assertIsDisplayed()
         compose.activityRule.scenario.recreate()
-        compose.onNode(hasText(formatMoney(478_500)) and hasAnyAncestor(hasScrollAction())).performScrollTo().assertIsDisplayed()
+        compose.onNode(hasText(formatMoney(391_500)) and hasAnyAncestor(hasScrollAction())).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun createAndConfirmNightShiftAcrossNewYear() {
+        val date = LocalDate.of(2084, 12, 31)
+        val vm = compose.runOnIdle { ViewModelProvider(compose.activity)[ScheduleViewModel::class.java] }
+        compose.runOnUiThread { vm.selectDate(date) }
+        compose.waitUntil(5_000) { !vm.state.value.loading && vm.state.value.selectedDate == date }
+        compose.onNodeWithText("Запланировать смену").performClick()
+        pickTime("Начало смены", 22, 0)
+        pickTime("Конец смены", 6, 0)
+        compose.onNodeWithText("Окончание на следующий день", substring = true).assertExists()
+        compose.onNodeWithText("22:00–00:00, %").assertTextContains("20")
+        compose.onNodeWithText("00:00–06:00, %").assertTextContains("40")
+        compose.onNodeWithText("Перерыв, мин").performTextReplacement("0")
+        compose.onNodeWithText("Ставка, ₽/ч").performTextReplacement("500")
+        compose.onNodeWithText("Сохранить").performScrollTo().performSemanticsAction(SemanticsActions.OnClick) { it() }
+        compose.waitUntil(5_000) { vm.state.value.selectedShift != null }
+        assertEquals(0L, vm.state.value.payroll!!.grossKopecks)
+        compose.onNodeWithText("Подтвердить смену").performClick()
+        compose.onNodeWithText("Подтвердить").performScrollTo().performSemanticsAction(SemanticsActions.OnClick) { it() }
+        compose.waitUntil(5_000) { vm.state.value.selectedShift?.fact != null }
+        assertEquals(120_000L, vm.state.value.payroll!!.grossKopecks)
+        compose.onNodeWithContentDescription("Следующий месяц").performClick()
+        compose.waitUntil(5_000) { !vm.state.value.loading && vm.state.value.selectedDate == date.plusDays(1) }
+        assertEquals(420_000L, vm.state.value.payroll!!.grossKopecks)
+        compose.onNodeWithText("Ночная смена до 06:00", substring = true).performClick()
+        compose.waitUntil(5_000) { !vm.state.value.loading && vm.state.value.selectedDate == date }
     }
 
     private fun pickTime(description: String, hour: Int, minute: Int) {

@@ -1,5 +1,6 @@
 package ru.mygrafik.app.ui
 
+import ru.mygrafik.app.domain.ShiftTime
 import java.math.BigDecimal
 import java.text.NumberFormat
 import java.util.Locale
@@ -18,3 +19,5 @@ fun calendarHours(minutes: Int): String = NumberFormat.getNumberInstance(Russian
     maximumFractionDigits = 1
 }.format(minutes / 60.0)
 fun clock(minutes: Int): String = "%02d:%02d".format(Locale.ROOT, minutes / 60, minutes % 60)
+
+fun ShiftTime.timeRange() = "${clock(startMinute)}–${clock(endMinute)}" + if (overnight) " (+1)" else ""

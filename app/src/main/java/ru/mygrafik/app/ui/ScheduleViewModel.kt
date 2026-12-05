@@ -46,6 +46,8 @@ data class ScheduleState(
 ) {
     val month: YearMonth get() = YearMonth.from(selectedDate)
     val selectedShift: Shift? get() = shifts.find { it.date == selectedDate }
+    val continuingShift: Shift? get() = shifts.find { it.date == selectedDate.minusDays(1) &&
+        it.displayedTime.overnight && it.displayedTime.endMinute > 0 }
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -66,7 +68,7 @@ class ScheduleViewModel(application: Application, private val savedStateHandle: 
         .flatMapLatest { month ->
             val empty = ScheduleState(selectedDate = month.atDay(1))
             app.repository.observePayrollInputs(month).map { (shifts, rules) ->
-                empty.copy(shifts = shifts.filter { YearMonth.from(it.date) == month }, loading = false,
+                empty.copy(shifts = shifts.filter { it.date >= month.atDay(1).minusDays(1) }, loading = false,
                     payroll = calculatePayroll(month, shifts, rules), rules = rules[month] ?: BonusRules())
             }.flowOn(Dispatchers.Default)
                 .onStart { emit(empty) }

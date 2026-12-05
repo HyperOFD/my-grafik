@@ -43,6 +43,9 @@ import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import ru.mygrafik.app.R
 import ru.mygrafik.app.data.ThemeMode
+import ru.mygrafik.app.domain.DEFAULT_MORNING_BASIS_POINTS
+import ru.mygrafik.app.domain.MINUTES_PER_DAY
+import ru.mygrafik.app.domain.MIN_NIGHT_BASIS_POINTS
 import ru.mygrafik.app.domain.ShiftTime
 import ru.mygrafik.app.domain.parseRateKopecks
 
@@ -82,7 +85,8 @@ fun ScheduleScreen(vm: ScheduleViewModel, mode: ThemeMode) {
                 val compact = maxHeight < 680.dp || LocalDensity.current.fontScale > 1.2f
                 val showSettings = { settings = true }
                 val day: @Composable () -> Unit = {
-                    DaySummary(state, busy, compact, { edit("plan") }, { edit("fact") }, { details = true })
+                    DaySummary(state, busy, compact, { edit("plan") }, { edit("fact") }, { details = true },
+                        { vm.selectDate(state.selectedDate.minusDays(1)) })
                 }
                 if (split) {
                     Row(Modifier.widthIn(max = 1100.dp).fillMaxSize().align(Alignment.Center)
@@ -191,12 +195,18 @@ private fun SelectedDay(state: ScheduleState, busy: Boolean, onPlan: () -> Unit,
     }
     Spacer(Modifier.height(14.dp))
     if (entry != null) {
-        DetailRow("План", "${clock(entry.plan.startMinute)}–${clock(entry.plan.endMinute)}")
-        entry.fact?.let { DetailRow("Факт", "${clock(it.startMinute)}–${clock(it.endMinute)}") }
+        DetailRow("План", entry.plan.timeRange())
+        entry.fact?.let { DetailRow("Факт", it.timeRange()) }
         val time = entry.fact ?: entry.plan
         DetailRow("Перерыв", "${time.breakMinutes} мин · ${if (time.paidBreak) "оплачиваемый" else "неоплачиваемый"}")
         DetailRow("Ставка", "${formatMoney(time.rateKopecks)}/ч")
         DetailRow("Оплачиваемое время", formatDuration(time.paidMinutes))
+        if (time.hasNightTime) {
+            NightPremiumDetails(time)
+            if (!time.paidBreak && time.breakMinutes > 0) {
+                DetailRow("Начало перерыва", clock(time.breakStartOnTimeline % MINUTES_PER_DAY))
+            }
+        }
         DetailRow(if (entry.fact != null) "Заработано" else "Ожидается", formatMoney(time.earningsKopecks))
         Spacer(Modifier.height(14.dp))
         PrimaryAction(if (entry.fact != null) "Изменить фактическое время" else "Подтвердить смену", !busy, onFact)
@@ -209,6 +219,15 @@ private fun SelectedDay(state: ScheduleState, busy: Boolean, onPlan: () -> Unit,
         Spacer(Modifier.height(20.dp))
         PrimaryAction("Запланировать смену", !busy, onPlan)
     }
+}
+
+@Composable
+private fun NightPremiumDetails(time: ShiftTime) {
+    val totals = time.totals
+    if (totals.eveningMinutes > 0) DetailRow("22:00–00:00 · +${rateInput(time.eveningBasisPoints.toLong())}%",
+        "${formatDuration(totals.eveningMinutes)} · +${formatMoney(totals.eveningKopecks)}")
+    if (totals.morningMinutes > 0) DetailRow("00:00–06:00 · +${rateInput(time.morningBasisPoints.toLong())}%",
+        "${formatDuration(totals.morningMinutes)} · +${formatMoney(totals.morningKopecks)}")
 }
 
 @Composable
@@ -226,16 +245,28 @@ private fun ShiftEditor(date: LocalDate, isFact: Boolean, initial: ShiftTime?, p
     val source = initial ?: if (isFact) plan else null
     var start by rememberSaveable(date, isFact) { mutableStateOf(source?.startMinute) }
     var end by rememberSaveable(date, isFact) { mutableStateOf(source?.endMinute) }
-    var pause by rememberSaveable(date, isFact) { mutableStateOf((initial?.breakMinutes ?: 30).toString()) }
+    var pause by rememberSaveable(date, isFact) { mutableStateOf((initial?.breakMinutes ?: plan?.takeIf { isFact && it.hasNightTime }?.breakMinutes ?: 30).toString()) }
     var paid by rememberSaveable(date, isFact) { mutableStateOf(initial?.paidBreak ?: if (isFact) plan?.paidBreak ?: false else false) }
     var rate by rememberSaveable(date, isFact) { mutableStateOf(rateInput(initial?.rateKopecks ?: if (isFact) plan?.rateKopecks ?: defaultRate else defaultRate)) }
+    var breakStart by rememberSaveable(date, isFact) { mutableStateOf(source?.breakStartMinute) }
+    var eveningPercent by rememberSaveable(date, isFact) {
+        mutableStateOf(rateInput((source?.eveningBasisPoints ?: MIN_NIGHT_BASIS_POINTS).toLong()))
+    }
+    var morningPercent by rememberSaveable(date, isFact) {
+        mutableStateOf(rateInput((source?.morningBasisPoints ?: DEFAULT_MORNING_BASIS_POINTS).toLong()))
+    }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
+    val interval = if (start != null && end != null) ShiftTime(start!!, end!!, 0, true, 0) else null
+    val hasNight = interval?.hasNightTime == true
+    val eveningRate = if (hasNight) parseRateKopecks(eveningPercent)?.toInt() else MIN_NIGHT_BASIS_POINTS
+    val morningRate = if (hasNight) parseRateKopecks(morningPercent)?.toInt() else DEFAULT_MORNING_BASIS_POINTS
     fun entry(): ShiftTime? {
         val s = start ?: return null
         val e = end ?: return null
         val p = pause.toIntOrNull() ?: return null
         val r = parseRateKopecks(rate) ?: return null
-        return ShiftTime(s, e, p, paid, r)
+        return ShiftTime(s, e, p, paid, r, breakStart.takeIf { hasNight && !paid && p > 0 },
+            eveningRate ?: return null, morningRate ?: return null)
     }
     val time = entry()
     val valid = time != null && runCatching { time.validate() }.isSuccess
@@ -252,6 +283,11 @@ private fun ShiftEditor(date: LocalDate, isFact: Boolean, initial: ShiftTime?, p
         AdaptiveFieldPair { fieldModifier ->
             TimeField("Начало", start, !busy, mode, fieldModifier) { start = it; error = null }
             TimeField("Конец", end, !busy, mode, fieldModifier) { end = it; error = null }
+        }
+        if (end == null) Text("Для ночной смены укажите время окончания на следующее утро.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (interval?.overnight == true) {
+            Text("Окончание на следующий день · ${date.plusDays(1).format(DateTimeFormatter.ofPattern("d MMMM", Russian))}")
         }
         AdaptiveFieldPair { fieldModifier ->
             OutlinedTextField(value = pause, onValueChange = { pause = it; error = null }, label = { Text("Перерыв, мин") },
@@ -270,11 +306,31 @@ private fun ShiftEditor(date: LocalDate, isFact: Boolean, initial: ShiftTime?, p
             Checkbox(checked = paid, onCheckedChange = null, enabled = !busy)
             Text("Оплачиваемый перерыв", style = MaterialTheme.typography.bodyMedium)
         }
+        if (hasNight) {
+            Text("Ночная доплата к часовой ставке", style = MaterialTheme.typography.titleSmall)
+            AdaptiveFieldPair { fieldModifier ->
+                NightRateField("22:00–00:00, %", eveningPercent, !busy, fieldModifier) { eveningPercent = it; error = null }
+                NightRateField("00:00–06:00, %", morningPercent, !busy, fieldModifier) { morningPercent = it; error = null }
+            }
+            val pauseMinutes = pause.toIntOrNull() ?: 0
+            if (!paid && pauseMinutes in 1..interval.duration) {
+                val automatic = interval.copy(breakMinutes = pauseMinutes).breakStartOnTimeline % MINUTES_PER_DAY
+                TimeField("Начало перерыва", breakStart ?: automatic, !busy, mode, Modifier.fillMaxWidth()) {
+                    breakStart = it
+                    error = null
+                }
+                if (breakStart == null) Text("По умолчанию перерыв стоит в середине смены. Укажите фактическое время, если оно отличалось.",
+                    style = MaterialTheme.typography.bodySmall)
+            }
+        }
         if (valid) Surface(shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surfaceContainerLow) {
             Row(Modifier.fillMaxWidth().padding(Layout.gap), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(formatDuration(time.paidMinutes), style = MaterialTheme.typography.titleSmall)
                 Text(formatMoney(time.earningsKopecks), style = MaterialTheme.typography.titleSmall)
             }
+        }
+        if (valid && time.hasNightTime) {
+            NightPremiumDetails(time)
         }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
         PrimaryAction(if (busy) "Сохранение…" else if (isFact && initial == null) "Подтвердить" else "Сохранить",
@@ -284,11 +340,19 @@ private fun ShiftEditor(date: LocalDate, isFact: Boolean, initial: ShiftTime?, p
                 start == null || end == null -> "Укажите начало и конец смены"
                 pause.toIntOrNull() == null -> "Укажите перерыв в целых минутах"
                 parseRateKopecks(rate) == null -> "Укажите ставку от 0 до 10 000 000 ₽, до двух знаков после запятой"
+                eveningRate == null || morningRate == null -> "Укажите ночную доплату от 20 до 10 000%, до двух знаков после запятой"
                 else -> runCatching { candidate!!.validate() }.exceptionOrNull()?.message
             }
             if (error == null && candidate != null) onSave(candidate)
         })
     }
+}
+
+@Composable
+private fun NightRateField(label: String, value: String, enabled: Boolean, modifier: Modifier, onChange: (String) -> Unit) {
+    OutlinedTextField(value = value, onValueChange = onChange, label = { Text(label) },
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), enabled = enabled,
+        singleLine = true, modifier = modifier)
 }
 
 @Composable
@@ -407,7 +471,7 @@ private fun SettingsSheet(defaultRate: Long, busy: Boolean, mode: ThemeMode, onT
                 BackupAction("Восстановить из файла", Icons.Outlined.FileDownload, !busy, onImport)
             }
         }
-        Text("Мой график · 0.1.6", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+        Text("Мой график · 0.1.8", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
     }
 }
 

@@ -16,6 +16,9 @@ import kotlinx.coroutines.flow.map
 import org.json.JSONObject
 import ru.mygrafik.app.domain.BonusRules
 import ru.mygrafik.app.domain.Shift
+import ru.mygrafik.app.domain.migratedMorningRate
+import ru.mygrafik.app.domain.MIN_NIGHT_BASIS_POINTS
+import ru.mygrafik.app.domain.validateSchedule
 import ru.mygrafik.app.domain.ShiftTime
 import java.time.LocalDate
 import java.time.YearMonth
@@ -26,8 +29,15 @@ data class TimeColumns(
     val breakMinutes: Int,
     val paidBreak: Boolean,
     val rateKopecks: Long,
+    val breakStartMinute: Int?,
+    val nightBasisPoints: Int?, // Stored column name from schema 3, now the evening rate.
+    val morningBasisPoints: Int?,
 ) {
-    fun toDomain() = ShiftTime(startMinute, endMinute, breakMinutes, paidBreak, rateKopecks)
+    fun toDomain(): ShiftTime {
+        val eveningRate = nightBasisPoints ?: MIN_NIGHT_BASIS_POINTS
+        return ShiftTime(startMinute, endMinute, breakMinutes, paidBreak, rateKopecks, breakStartMinute,
+            eveningRate, morningBasisPoints ?: migratedMorningRate(eveningRate))
+    }
 }
 
 @Entity(tableName = "shifts")
@@ -39,7 +49,8 @@ data class ShiftEntity(
     fun toDomain() = Shift(LocalDate.parse(date), plan.toDomain(), fact?.toDomain())
 }
 
-private fun ShiftTime.toColumns() = TimeColumns(startMinute, endMinute, breakMinutes, paidBreak, rateKopecks)
+private fun ShiftTime.toColumns() = TimeColumns(startMinute, endMinute, breakMinutes, paidBreak, rateKopecks,
+    breakStartMinute, eveningBasisPoints, morningBasisPoints)
 private fun Shift.toEntity() = ShiftEntity(date.toString(), plan.toColumns(), fact?.toColumns())
 
 @Entity(tableName = "monthly_bonuses")
@@ -76,8 +87,8 @@ interface ShiftDao {
     suspend fun deleteAll()
 }
 
-@Database(entities = [ShiftEntity::class, MonthlyBonusEntity::class], version = 2,
-    autoMigrations = [AutoMigration(from = 1, to = 2)], exportSchema = true)
+@Database(entities = [ShiftEntity::class, MonthlyBonusEntity::class], version = 4,
+    autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4)], exportSchema = true)
 abstract class ShiftDatabase : RoomDatabase() { abstract fun shifts(): ShiftDao }
 
 class ShiftRepository(private val db: ShiftDatabase) {
@@ -86,13 +97,20 @@ class ShiftRepository(private val db: ShiftDatabase) {
         .map { rows -> rows.map { it.toDomain() } }
     suspend fun all(): List<Shift> = db.shifts().all().map { it.toDomain() }
     suspend fun find(date: LocalDate): Shift? = db.shifts().find(date.toString())?.toDomain()
-    suspend fun save(shift: Shift) { shift.validate(); db.shifts().upsert(shift.toEntity()) }
+    suspend fun save(shift: Shift) {
+        shift.validate()
+        db.withTransaction {
+            find(shift.date.minusDays(1))?.checkNext(shift)
+            shift.checkNext(find(shift.date.plusDays(1)))
+            db.shifts().upsert(shift.toEntity())
+        }
+    }
     suspend fun delete(date: LocalDate) = db.shifts().delete(date.toString())
     fun observePayrollInputs(month: YearMonth) = db.invalidationTracker
         .createFlow("shifts", "monthly_bonuses").map {
             val january = month.withMonth(1)
             db.withTransaction {
-                val shifts = db.shifts().shiftsBetween(january.atDay(1).toString(), month.atEndOfMonth().toString())
+                val shifts = db.shifts().shiftsBetween(january.atDay(1).minusDays(1).toString(), month.atEndOfMonth().toString())
                 val rules = db.shifts().bonusesBetween(january.toString(), month.toString())
                 shifts.map { it.toDomain() } to rules.rulesByMonth()
             }
@@ -107,8 +125,7 @@ class ShiftRepository(private val db: ShiftDatabase) {
     }
 
     suspend fun replaceAll(shifts: List<Shift>, rules: Map<YearMonth, BonusRules> = emptyMap()) {
-        shifts.forEach { it.validate() }
-        require(shifts.map { it.date }.distinct().size == shifts.size) { "Повторяющиеся даты в копии" }
+        validateSchedule(shifts)
         db.withTransaction {
             db.shifts().deleteBonuses()
             db.shifts().saveBonuses(rules.map { (month, value) -> MonthlyBonusEntity(month.toString(), value.toJson().toString()) })

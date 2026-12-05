@@ -1,0 +1,130 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 3,
+    "identityHash": "f51b36e641938483460400fff45d28e9",
+    "entities": [
+      {
+        "tableName": "shifts",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`date` TEXT NOT NULL, `plan_startMinute` INTEGER NOT NULL, `plan_endMinute` INTEGER NOT NULL, `plan_breakMinutes` INTEGER NOT NULL, `plan_paidBreak` INTEGER NOT NULL, `plan_rateKopecks` INTEGER NOT NULL, `plan_breakStartMinute` INTEGER, `plan_nightBasisPoints` INTEGER, `fact_startMinute` INTEGER, `fact_endMinute` INTEGER, `fact_breakMinutes` INTEGER, `fact_paidBreak` INTEGER, `fact_rateKopecks` INTEGER, `fact_breakStartMinute` INTEGER, `fact_nightBasisPoints` INTEGER, PRIMARY KEY(`date`))",
+        "fields": [
+          {
+            "fieldPath": "date",
+            "columnName": "date",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "plan.startMinute",
+            "columnName": "plan_startMinute",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "plan.endMinute",
+            "columnName": "plan_endMinute",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "plan.breakMinutes",
+            "columnName": "plan_breakMinutes",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "plan.paidBreak",
+            "columnName": "plan_paidBreak",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "plan.rateKopecks",
+            "columnName": "plan_rateKopecks",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "plan.breakStartMinute",
+            "columnName": "plan_breakStartMinute",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "plan.nightBasisPoints",
+            "columnName": "plan_nightBasisPoints",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "fact.startMinute",
+            "columnName": "fact_startMinute",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "fact.endMinute",
+            "columnName": "fact_endMinute",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "fact.breakMinutes",
+            "columnName": "fact_breakMinutes",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "fact.paidBreak",
+            "columnName": "fact_paidBreak",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "fact.rateKopecks",
+            "columnName": "fact_rateKopecks",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "fact.breakStartMinute",
+            "columnName": "fact_breakStartMinute",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "fact.nightBasisPoints",
+            "columnName": "fact_nightBasisPoints",
+            "affinity": "INTEGER"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "date"
+          ]
+        }
+      },
+      {
+        "tableName": "monthly_bonuses",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`month` TEXT NOT NULL, `rulesJson` TEXT NOT NULL, PRIMARY KEY(`month`))",
+        "fields": [
+          {
+            "fieldPath": "month",
+            "columnName": "month",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "rulesJson",
+            "columnName": "rulesJson",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "month"
+          ]
+        }
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'f51b36e641938483460400fff45d28e9')"
+    ]
+  }
+}

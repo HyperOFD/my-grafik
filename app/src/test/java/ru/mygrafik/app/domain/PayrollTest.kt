@@ -11,7 +11,7 @@ class PayrollTest {
         return buildList {
             while (remaining > 0) {
                 val duration = minOf(remaining, 8 * 60)
-                val time = ShiftTime(0, duration, 0, false, rate)
+                val time = ShiftTime(540, 540 + duration, 0, false, rate)
                 add(Shift(period.atDay(size + 1), time, time))
                 remaining -= duration
             }
@@ -23,7 +23,7 @@ class PayrollTest {
 
     @Test fun flyerExampleAt160Hours() {
         val pay = pay(160 * 60, BonusRules(true, Availability.ANY, 160 * 60))
-        assertEquals(8_000_000L, pay.worked.earningsKopecks)
+        assertEquals(8_000_000L, pay.worked.baseKopecks)
         assertEquals(1_200_000L, pay.reliability)
         assertEquals(1_700_000L, pay.availability)
         assertEquals(10_900_000L, pay.grossKopecks)
@@ -56,13 +56,26 @@ class PayrollTest {
         assertThrows(IllegalArgumentException::class.java) { BonusRules(availability = Availability.ANY) }
     }
 
-    @Test fun customTiersUsePaidMinutesAndHighestThresholdOrSum() {
-        val rules = BonusRules(tiers = listOf(BonusTier(160, 300_000), BonusTier(80, 500_000)))
-        assertEquals(0L, pay(80 * 60 - 1, rules).extra)
-        assertEquals(500_000L, pay(80 * 60, rules).extra)
-        assertEquals(500_000L, pay(160 * 60 - 1, rules).extra)
-        assertEquals(300_000L, pay(160 * 60, rules).extra)
-        assertEquals(800_000L, pay(160 * 60, rules.copy(tierMode = TierMode.SUM)).extra)
+    @Test fun overnightShiftAndBreakAreSplitAtYearEnd() {
+        val time = ShiftTime(22 * 60, 6 * 60, 30, false, 50_000, 23 * 60 + 45)
+        val rows = listOf(Shift(month.atEndOfMonth(), time, time))
+        val dec = calculatePayroll(month, rows, emptyMap())
+        val jan = calculatePayroll(month.plusMonths(1), rows, emptyMap())
+        assertEquals(WorkTotals(105, 87_500, 105, 17_500), dec.worked)
+        assertEquals(WorkTotals(345, 287_500, 0, 0, 345, 115_000), jan.worked)
+        assertEquals(105_000L, dec.grossKopecks)
+        assertEquals(52_300L, jan.taxKopecks!!)
+        assertEquals(time.earningsKopecks, dec.grossKopecks + jan.grossKopecks)
+        assertEquals(0, calculatePayroll(month, rows.map { it.copy(fact = null) }, emptyMap()).worked.nightMinutes)
+    }
+
+    @Test fun splittingAcrossMonthsPreservesRoundingToTheKopeck() {
+        val time = ShiftTime(1439, 1, 0, false, 100)
+        val rows = listOf(Shift(month.atEndOfMonth(), time, time))
+        val first = calculatePayroll(month, rows, emptyMap()).worked
+        val second = calculatePayroll(month.plusMonths(1), rows, emptyMap()).worked
+        assertEquals(time.totals, first + second)
+        assertEquals(WorkTotals(2, 3, 1, 0, 1, 1), time.totals)
     }
 
     @Test fun allMarginalBracketsAndWholeRubleRounding() {
@@ -76,7 +89,7 @@ class PayrollTest {
     @Test fun monthlyTaxIncludesEarlierBonusesAndResetsInJanuary() {
         val november = month.minusMonths(1)
         val months = shifts(60, 239_000_000, november) + shifts(60, 1_000_000)
-        val rules = mapOf(november to BonusRules(tiers = listOf(BonusTier(1, 2_000_000))))
+        val rules = mapOf(november to BonusRules(availability = Availability.ANY, normMinutes = 60))
         val december = calculatePayroll(month, months, rules)
         assertEquals(150_000L, december.taxKopecks!!)
         val january = month.plusMonths(1)
