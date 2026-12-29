@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import org.json.JSONObject
 import ru.mygrafik.app.domain.BonusRules
+import ru.mygrafik.app.domain.Mentoring
 import ru.mygrafik.app.domain.Shift
 import ru.mygrafik.app.domain.migratedMorningRate
 import ru.mygrafik.app.domain.MIN_NIGHT_BASIS_POINTS
@@ -32,11 +33,12 @@ data class TimeColumns(
     val breakStartMinute: Int?,
     val nightBasisPoints: Int?, // Stored column name from schema 3, now the evening rate.
     val morningBasisPoints: Int?,
+    @Embedded(prefix = "mentoring_") val mentoring: Mentoring?,
 ) {
     fun toDomain(): ShiftTime {
         val eveningRate = nightBasisPoints ?: MIN_NIGHT_BASIS_POINTS
         return ShiftTime(startMinute, endMinute, breakMinutes, paidBreak, rateKopecks, breakStartMinute,
-            eveningRate, morningBasisPoints ?: migratedMorningRate(eveningRate))
+            eveningRate, morningBasisPoints ?: migratedMorningRate(eveningRate), mentoring)
     }
 }
 
@@ -50,7 +52,7 @@ data class ShiftEntity(
 }
 
 private fun ShiftTime.toColumns() = TimeColumns(startMinute, endMinute, breakMinutes, paidBreak, rateKopecks,
-    breakStartMinute, eveningBasisPoints, morningBasisPoints)
+    breakStartMinute, eveningBasisPoints, morningBasisPoints, mentoring)
 private fun Shift.toEntity() = ShiftEntity(date.toString(), plan.toColumns(), fact?.toColumns())
 
 @Entity(tableName = "monthly_bonuses")
@@ -87,8 +89,9 @@ interface ShiftDao {
     suspend fun deleteAll()
 }
 
-@Database(entities = [ShiftEntity::class, MonthlyBonusEntity::class], version = 4,
-    autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4)], exportSchema = true)
+@Database(entities = [ShiftEntity::class, MonthlyBonusEntity::class], version = 5,
+    autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3),
+        AutoMigration(from = 3, to = 4), AutoMigration(from = 4, to = 5)], exportSchema = true)
 abstract class ShiftDatabase : RoomDatabase() { abstract fun shifts(): ShiftDao }
 
 class ShiftRepository(private val db: ShiftDatabase) {
@@ -120,8 +123,8 @@ class ShiftRepository(private val db: ShiftDatabase) {
         db.shifts().saveBonuses(listOf(MonthlyBonusEntity(month.toString(), rules.toJson().toString())))
     }
 
-    suspend fun backup(rate: Long): Backup = db.withTransaction {
-        Backup(all(), rate, db.shifts().allBonuses().rulesByMonth())
+    suspend fun backup(rates: DefaultRates): Backup = db.withTransaction {
+        Backup(all(), rates, db.shifts().allBonuses().rulesByMonth())
     }
 
     suspend fun replaceAll(shifts: List<Shift>, rules: Map<YearMonth, BonusRules> = emptyMap()) {

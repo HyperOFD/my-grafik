@@ -31,6 +31,10 @@ internal fun PayrollDetails(state: ScheduleState, onEdit: () -> Unit) {
         Text(state.month.format(monthTitle), style = MaterialTheme.typography.titleMedium)
         DetailRow("Оплачиваемое время", formatDuration(pay.worked.paidMinutes))
         DetailRow("Оплата часов", formatMoney(pay.worked.baseKopecks))
+        if (pay.worked.mentoringMinutes > 0) {
+            DetailRow("В том числе доплата за обучение",
+                "${formatDuration(pay.worked.mentoringMinutes)} · ${formatMoney(pay.worked.mentoringKopecks)}")
+        }
         if (pay.worked.eveningMinutes > 0) DetailRow("22:00–00:00 · ${formatDuration(pay.worked.eveningMinutes)}",
             "+${formatMoney(pay.worked.eveningKopecks)}")
         if (pay.worked.morningMinutes > 0) DetailRow("00:00–06:00 · ${formatDuration(pay.worked.morningMinutes)}",

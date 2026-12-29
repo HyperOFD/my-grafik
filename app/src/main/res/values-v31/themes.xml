@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.MyWorkSchedule" parent="ScheduleBase">
+        <item name="android:windowSplashScreenBackground">#232220</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/launch_calendar</item>
+        <item name="android:windowSplashScreenAnimationDuration">385</item>
+    </style>
+</resources>

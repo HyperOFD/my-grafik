@@ -9,6 +9,9 @@ const val DEFAULT_MORNING_BASIS_POINTS = 4_000
 
 fun migratedMorningRate(previousRate: Int) = maxOf(DEFAULT_MORNING_BASIS_POINTS, previousRate)
 
+/** Clock times within the shift. The hourly rate is saved with the interval. */
+data class Mentoring(val startMinute: Int, val endMinute: Int, val rateKopecks: Long)
+
 /** Local clock times. An earlier end belongs to the following day. */
 data class ShiftTime(
     val startMinute: Int,
@@ -19,15 +22,15 @@ data class ShiftTime(
     val breakStartMinute: Int? = null,
     val eveningBasisPoints: Int = MIN_NIGHT_BASIS_POINTS,
     val morningBasisPoints: Int = DEFAULT_MORNING_BASIS_POINTS,
+    val mentoring: Mentoring? = null,
 ) {
+    private fun onTimeline(clock: Int) = if (clock < startMinute) clock + MINUTES_PER_DAY else clock
     val overnight: Boolean get() = endMinute < startMinute
-    val endOnTimeline: Int get() = if (overnight) endMinute + MINUTES_PER_DAY else endMinute
+    val endOnTimeline: Int get() = onTimeline(endMinute)
     val duration: Int get() = endOnTimeline - startMinute
     val hasNightTime: Boolean get() = NightPeriod.entries.any { it.minutesBetween(startMinute, endOnTimeline) > 0 }
-    val breakStartOnTimeline: Int get() {
-        val clock = breakStartMinute ?: return startMinute + (duration - breakMinutes) / 2
-        return if (clock < startMinute) clock + MINUTES_PER_DAY else clock
-    }
+    val breakStartOnTimeline: Int get() = breakStartMinute?.let(::onTimeline)
+        ?: (startMinute + (duration - breakMinutes) / 2)
 
     fun validate() {
         require(startMinute in 0 until MINUTES_PER_DAY && endMinute in 0 until MINUTES_PER_DAY) {
@@ -38,29 +41,62 @@ data class ShiftTime(
         require(breakStartMinute == null || (breakStartMinute in 0 until MINUTES_PER_DAY &&
             breakStartOnTimeline in startMinute..(endOnTimeline - breakMinutes))) { "Перерыв должен помещаться в смену" }
         require(rateKopecks in 0..MAX_RATE_KOPECKS) { "Ставка должна быть от 0 до 10 000 000 ₽/ч" }
+        mentoring?.let {
+            require(it.rateKopecks in (rateKopecks + 1)..MAX_RATE_KOPECKS) {
+                "Ставка наставника должна быть выше обычной и не больше 10 000 000 ₽/ч"
+            }
+            require(it.startMinute in 0 until MINUTES_PER_DAY && it.endMinute in 0 until MINUTES_PER_DAY) {
+                "Укажите корректные начало и конец обучения"
+            }
+            val from = onTimeline(it.startMinute)
+            val until = onTimeline(it.endMinute)
+            require(from < until && until <= endOnTimeline) { "Обучение должно проходить в пределах смены" }
+            require(paidBetween(from, until) > 0) { "Всё обучение попадает на неоплачиваемый перерыв" }
+        }
         val validRates = MIN_NIGHT_BASIS_POINTS..MAX_NIGHT_BASIS_POINTS
         require(eveningBasisPoints in validRates && morningBasisPoints in validRates) {
             "Укажите ночную доплату от 20 до 10 000%"
         }
     }
 
+    private fun paidBetween(from: Int, until: Int, period: NightPeriod? = null): Int {
+        if (from >= until) return 0
+        fun minutes(a: Int, b: Int) = period?.minutesBetween(a, b) ?: (b - a)
+        val total = minutes(from, until)
+        if (paidBreak || breakMinutes == 0) return total
+        val pause = breakStartOnTimeline
+        return total - minutes(pause.coerceIn(from, until), (pause + breakMinutes).coerceIn(from, until))
+    }
+
     // Prefix totals let a month boundary split the shift without rounding either component twice.
     fun totalsUntil(cutoff: Int): WorkTotals {
         val end = cutoff.coerceIn(startMinute, endOnTimeline)
-        val pause = if (paidBreak) 0 else (end - breakStartOnTimeline).coerceIn(0, breakMinutes)
-        val minutes = end - startMinute - pause
-        fun paidIn(period: NightPeriod) = period.minutesBetween(startMinute, end) -
-            period.minutesBetween(breakStartOnTimeline, breakStartOnTimeline + pause)
-        val evening = paidIn(NightPeriod.EVENING)
-        val morning = paidIn(NightPeriod.MORNING)
-        fun premium(minutes: Int, basisPoints: Int) = (rateKopecks * minutes * basisPoints + 300_000) / 600_000
-        return WorkTotals(minutes, (rateKopecks * minutes + 30) / 60,
-            evening, premium(evening, eveningBasisPoints), morning, premium(morning, morningBasisPoints))
+        fun mentored(period: NightPeriod? = null) = mentoring?.let {
+            paidBetween(onTimeline(it.startMinute), minOf(end, onTimeline(it.endMinute)), period)
+        } ?: 0
+        val extraRate = (mentoring?.rateKopecks ?: rateKopecks) - rateKopecks
+        val minutes = paidBetween(startMinute, end)
+        val training = mentored()
+        val evening = paidBetween(startMinute, end, NightPeriod.EVENING)
+        val morning = paidBetween(startMinute, end, NightPeriod.MORNING)
+        // Weight each paid minute by its own rate before rounding wages or night premiums.
+        fun weighted(count: Int, trainingCount: Int) = rateKopecks * count + extraRate * trainingCount
+        fun premium(count: Int, period: NightPeriod, basisPoints: Int) =
+            (weighted(count, mentored(period)) * basisPoints + 300_000) / 600_000
+        return WorkTotals(minutes, (weighted(minutes, training) + 30) / 60,
+            evening, premium(evening, NightPeriod.EVENING, eveningBasisPoints),
+            morning, premium(morning, NightPeriod.MORNING, morningBasisPoints),
+            training, (extraRate * training + 30) / 60)
     }
 
     val totals: WorkTotals get() = totalsUntil(endOnTimeline)
     val paidMinutes: Int get() = duration - if (paidBreak) 0 else breakMinutes
     val earningsKopecks: Long get() = totals.totalKopecks
+    // The remaining part of baseKopecks belongs to mentoring, including any rounding difference.
+    val ordinaryPayKopecks: Long get() {
+        val mentoringMinutes = mentoring?.let { paidBetween(onTimeline(it.startMinute), onTimeline(it.endMinute)) } ?: 0
+        return (rateKopecks * (paidMinutes - mentoringMinutes) + 30) / 60
+    }
 
     companion object {
         const val MAX_RATE_KOPECKS = 1_000_000_000L
@@ -116,10 +152,12 @@ fun validateSchedule(shifts: List<Shift>) {
     }
 }
 
+/** baseKopecks covers both hourly rates. mentoringKopecks is the raise already included in that amount. */
 data class WorkTotals(
     val paidMinutes: Int = 0, val baseKopecks: Long = 0,
     val eveningMinutes: Int = 0, val eveningKopecks: Long = 0,
     val morningMinutes: Int = 0, val morningKopecks: Long = 0,
+    val mentoringMinutes: Int = 0, val mentoringKopecks: Long = 0,
 ) {
     val nightMinutes: Int get() = eveningMinutes + morningMinutes
     val nightKopecks: Long get() = eveningKopecks + morningKopecks
@@ -127,11 +165,13 @@ data class WorkTotals(
 
     operator fun plus(other: WorkTotals) = WorkTotals(paidMinutes + other.paidMinutes, baseKopecks + other.baseKopecks,
         eveningMinutes + other.eveningMinutes, eveningKopecks + other.eveningKopecks,
-        morningMinutes + other.morningMinutes, morningKopecks + other.morningKopecks)
+        morningMinutes + other.morningMinutes, morningKopecks + other.morningKopecks,
+        mentoringMinutes + other.mentoringMinutes, mentoringKopecks + other.mentoringKopecks)
 
     operator fun minus(other: WorkTotals) = WorkTotals(paidMinutes - other.paidMinutes, baseKopecks - other.baseKopecks,
         eveningMinutes - other.eveningMinutes, eveningKopecks - other.eveningKopecks,
-        morningMinutes - other.morningMinutes, morningKopecks - other.morningKopecks)
+        morningMinutes - other.morningMinutes, morningKopecks - other.morningKopecks,
+        mentoringMinutes - other.mentoringMinutes, mentoringKopecks - other.mentoringKopecks)
 }
 
 fun parseRateKopecks(text: String): Long? = runCatching {

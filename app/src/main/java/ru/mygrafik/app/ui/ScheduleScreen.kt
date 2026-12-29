@@ -3,6 +3,13 @@ package ru.mygrafik.app.ui
 import android.app.TimePickerDialog
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -46,13 +53,13 @@ import ru.mygrafik.app.data.ThemeMode
 import ru.mygrafik.app.domain.DEFAULT_MORNING_BASIS_POINTS
 import ru.mygrafik.app.domain.MINUTES_PER_DAY
 import ru.mygrafik.app.domain.MIN_NIGHT_BASIS_POINTS
+import ru.mygrafik.app.domain.Mentoring
 import ru.mygrafik.app.domain.ShiftTime
 import ru.mygrafik.app.domain.parseRateKopecks
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ScheduleScreen(vm: ScheduleViewModel, mode: ThemeMode) {
-    val state by vm.state.collectAsStateWithLifecycle()
+fun ScheduleScreen(vm: ScheduleViewModel, mode: ThemeMode, state: ScheduleState) {
     val busy by vm.busy.collectAsStateWithLifecycle()
     val backup by vm.pendingBackup.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
@@ -72,7 +79,8 @@ fun ScheduleScreen(vm: ScheduleViewModel, mode: ThemeMode) {
     LaunchedEffect(vm) { vm.messages.collect { snackbar.showSnackbar(it) } }
     fun edit(mode: String) { editorDate = state.selectedDate.toString(); editor = mode }
 
-    Scaffold(snackbarHost = { SnackbarHost(snackbar) }) { insets ->
+    // Keep the shift action accessible right after saving the rates.
+    Scaffold(snackbarHost = { SnackbarHost(snackbar, Modifier.padding(bottom = Layout.target + Layout.space)) }) { insets ->
         BoxWithConstraints(Modifier.fillMaxSize().padding(insets).testTag("main-screen")) {
             val split = maxWidth >= 740.dp || (maxWidth >= 480.dp && maxWidth > maxHeight)
             val density = LocalDensity.current
@@ -110,7 +118,7 @@ fun ScheduleScreen(vm: ScheduleViewModel, mode: ThemeMode) {
                         .padding(bottom = Layout.space)) {
                         if (!compact) {
                             AppHeader(busy, showSettings)
-                            HorizontalDivider()
+                            HorizontalDivider(Modifier.appearAt(35, lift = 4))
                         }
                         MonthHeader(state, busy, vm::changeMonth, compact, onSettings = if (compact) showSettings else null)
                         MonthSummary(state, compact) { salary = true }
@@ -153,15 +161,15 @@ fun ScheduleScreen(vm: ScheduleViewModel, mode: ThemeMode) {
         val isFact = editor == "fact"
         ModalBottomSheet(onDismissRequest = { if (!busy) editor = null }, containerColor = MaterialTheme.colorScheme.surface, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
             ShiftEditor(date, isFact, if (isFact) entry?.fact else entry?.plan,
-                entry?.plan, state.defaultRate, busy, mode, { editor = null }) { time ->
+                entry?.plan, state.defaultRate, state.defaultMentorRate, state.mentorEnabled, busy, mode, { editor = null }) { time ->
                 vm.save(date, time, isFact) { editor = null }
             }
         }
     }
     if (settings) {
         ModalBottomSheet(onDismissRequest = { if (!busy) settings = false }, containerColor = MaterialTheme.colorScheme.surface, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-            SettingsSheet(state.defaultRate, busy, mode, vm::setTheme,
-                onSaveRate = { rate -> vm.setDefaultRate(rate) { settings = false } },
+            SettingsSheet(state.defaultRate, state.defaultMentorRate, state.mentorEnabled, busy, mode, vm::setTheme,
+                onSaveRates = { rate, mentorRate, enabled -> vm.setDefaultRates(rate, mentorRate, enabled) { settings = false } },
                 onExport = { settings = false; export.launch("my-grafik-${LocalDate.now()}.json") },
                 onImport = { settings = false; import.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) })
         }
@@ -178,7 +186,7 @@ fun ScheduleScreen(vm: ScheduleViewModel, mode: ThemeMode) {
         AlertDialog(onDismissRequest = vm::cancelRestore,
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             title = { Text("Восстановить данные?", style = MaterialTheme.typography.headlineSmall) },
-            text = { Text("Смен в копии: ${copy.shifts.size}. Смены, ставка и условия премий будут заменены данными из файла. Это действие нельзя отменить.") },
+            text = { Text("Смен в копии: ${copy.shifts.size}. Смены, настройки ставок и условия премий будут заменены данными из файла. Это действие нельзя отменить.") },
             confirmButton = { TextButton(enabled = !busy, onClick = vm::restoreBackup) { Text("Заменить данные") } },
             dismissButton = { TextButton(enabled = !busy, onClick = vm::cancelRestore) { Text("Отмена") } })
     }
@@ -196,16 +204,22 @@ private fun SelectedDay(state: ScheduleState, busy: Boolean, onPlan: () -> Unit,
     Spacer(Modifier.height(14.dp))
     if (entry != null) {
         DetailRow("План", entry.plan.timeRange())
+        entry.plan.mentoring?.let { DetailRow("Обучение по плану", it.timeRange()) }
         entry.fact?.let { DetailRow("Факт", it.timeRange()) }
+        if (entry.fact != null && (entry.fact.mentoring != null || entry.plan.mentoring != null)) {
+            DetailRow("Обучение по факту", entry.fact.mentoring?.timeRange() ?: "Не было")
+        }
         val time = entry.fact ?: entry.plan
         DetailRow("Перерыв", "${time.breakMinutes} мин · ${if (time.paidBreak) "оплачиваемый" else "неоплачиваемый"}")
         DetailRow("Ставка", "${formatMoney(time.rateKopecks)}/ч")
         DetailRow("Оплачиваемое время", formatDuration(time.paidMinutes))
-        if (time.hasNightTime) {
-            NightPremiumDetails(time)
-            if (!time.paidBreak && time.breakMinutes > 0) {
-                DetailRow("Начало перерыва", clock(time.breakStartOnTimeline % MINUTES_PER_DAY))
-            }
+        if (time.mentoring != null) {
+            DetailRow("Ставка наставника", "${formatMoney(time.mentoring.rateKopecks)}/ч")
+            MentoringDetails(time)
+        }
+        if (time.hasNightTime) NightPremiumDetails(time)
+        if ((time.hasNightTime || time.mentoring != null) && !time.paidBreak && time.breakMinutes > 0) {
+            DetailRow("Начало перерыва", clock(time.breakStartOnTimeline % MINUTES_PER_DAY))
         }
         DetailRow(if (entry.fact != null) "Заработано" else "Ожидается", formatMoney(time.earningsKopecks))
         Spacer(Modifier.height(14.dp))
@@ -219,6 +233,15 @@ private fun SelectedDay(state: ScheduleState, busy: Boolean, onPlan: () -> Unit,
         Spacer(Modifier.height(20.dp))
         PrimaryAction("Запланировать смену", !busy, onPlan)
     }
+}
+
+@Composable
+private fun MentoringDetails(time: ShiftTime) {
+    val totals = time.totals
+    val ordinaryMinutes = totals.paidMinutes - totals.mentoringMinutes
+    val ordinaryPay = time.ordinaryPayKopecks
+    if (ordinaryMinutes > 0) DetailRow("Обычная работа", "${formatDuration(ordinaryMinutes)} · ${formatMoney(ordinaryPay)}")
+    DetailRow("Обучение", "${formatDuration(totals.mentoringMinutes)} · ${formatMoney(totals.baseKopecks - ordinaryPay)}")
 }
 
 @Composable
@@ -241,13 +264,22 @@ internal fun DetailRow(label: String, value: String) {
 
 @Composable
 private fun ShiftEditor(date: LocalDate, isFact: Boolean, initial: ShiftTime?, plan: ShiftTime?, defaultRate: Long,
+                        defaultMentorRate: Long?, mentorEnabled: Boolean,
                         busy: Boolean, mode: ThemeMode, onClose: () -> Unit, onSave: (ShiftTime) -> Unit) {
     val source = initial ?: if (isFact) plan else null
     var start by rememberSaveable(date, isFact) { mutableStateOf(source?.startMinute) }
     var end by rememberSaveable(date, isFact) { mutableStateOf(source?.endMinute) }
-    var pause by rememberSaveable(date, isFact) { mutableStateOf((initial?.breakMinutes ?: plan?.takeIf { isFact && it.hasNightTime }?.breakMinutes ?: 30).toString()) }
-    var paid by rememberSaveable(date, isFact) { mutableStateOf(initial?.paidBreak ?: if (isFact) plan?.paidBreak ?: false else false) }
-    var rate by rememberSaveable(date, isFact) { mutableStateOf(rateInput(initial?.rateKopecks ?: if (isFact) plan?.rateKopecks ?: defaultRate else defaultRate)) }
+    var pause by rememberSaveable(date, isFact) {
+        mutableStateOf((initial?.breakMinutes ?: source?.takeIf { it.hasNightTime || it.mentoring != null }?.breakMinutes ?: 30).toString())
+    }
+    var paid by rememberSaveable(date, isFact) { mutableStateOf(source?.paidBreak ?: false) }
+    var rate by rememberSaveable(date, isFact) { mutableStateOf(rateInput(source?.rateKopecks ?: defaultRate)) }
+    var training by rememberSaveable(date, isFact) { mutableStateOf(source?.mentoring != null) }
+    var trainingStart by rememberSaveable(date, isFact) { mutableStateOf(source?.mentoring?.startMinute) }
+    var trainingEnd by rememberSaveable(date, isFact) { mutableStateOf(source?.mentoring?.endMinute) }
+    var mentorRate by rememberSaveable(date, isFact) {
+        mutableStateOf((source?.mentoring?.rateKopecks ?: defaultMentorRate)?.let(::rateInput).orEmpty())
+    }
     var breakStart by rememberSaveable(date, isFact) { mutableStateOf(source?.breakStartMinute) }
     var eveningPercent by rememberSaveable(date, isFact) {
         mutableStateOf(rateInput((source?.eveningBasisPoints ?: MIN_NIGHT_BASIS_POINTS).toLong()))
@@ -258,15 +290,19 @@ private fun ShiftEditor(date: LocalDate, isFact: Boolean, initial: ShiftTime?, p
     var error by rememberSaveable { mutableStateOf<String?>(null) }
     val interval = if (start != null && end != null) ShiftTime(start!!, end!!, 0, true, 0) else null
     val hasNight = interval?.hasNightTime == true
+    val showBreakTime = hasNight || training
+    val parsedRate = parseRateKopecks(rate)
+    val parsedMentorRate = parseRateKopecks(mentorRate)
     val eveningRate = if (hasNight) parseRateKopecks(eveningPercent)?.toInt() else MIN_NIGHT_BASIS_POINTS
     val morningRate = if (hasNight) parseRateKopecks(morningPercent)?.toInt() else DEFAULT_MORNING_BASIS_POINTS
     fun entry(): ShiftTime? {
         val s = start ?: return null
         val e = end ?: return null
         val p = pause.toIntOrNull() ?: return null
-        val r = parseRateKopecks(rate) ?: return null
-        return ShiftTime(s, e, p, paid, r, breakStart.takeIf { hasNight && !paid && p > 0 },
-            eveningRate ?: return null, morningRate ?: return null)
+        val r = parsedRate ?: return null
+        val mentoring = if (training) Mentoring(trainingStart ?: s, trainingEnd ?: e, parsedMentorRate ?: return null) else null
+        return ShiftTime(s, e, p, paid, r, breakStart.takeIf { showBreakTime && !paid && p > 0 },
+            eveningRate ?: return null, morningRate ?: return null, mentoring)
     }
     val time = entry()
     val valid = time != null && runCatching { time.validate() }.isSuccess
@@ -280,14 +316,18 @@ private fun ShiftEditor(date: LocalDate, isFact: Boolean, initial: ShiftTime?, p
         }
         if (isFact && initial == null) Text("Время заполнено из плана. При необходимости измените его перед подтверждением.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         HorizontalDivider()
-        AdaptiveFieldPair { fieldModifier ->
-            TimeField("Начало", start, !busy, mode, fieldModifier) { start = it; error = null }
-            TimeField("Конец", end, !busy, mode, fieldModifier) { end = it; error = null }
-        }
-        if (end == null) Text("Для ночной смены укажите время окончания на следующее утро.",
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (interval?.overnight == true) {
-            Text("Окончание на следующий день · ${date.plusDays(1).format(DateTimeFormatter.ofPattern("d MMMM", Russian))}")
+        Column {
+            AdaptiveFieldPair { fieldModifier ->
+                TimeField("Начало", start, !busy, mode, fieldModifier, "Начало смены") { start = it; error = null }
+                TimeField("Конец", end, !busy, mode, fieldModifier, "Конец смены") { end = it; error = null }
+            }
+            AnimatedFields(end == null) {
+                Text("Для ночной смены укажите время окончания на следующее утро.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            AnimatedFields(interval?.overnight == true) {
+                Text("Окончание на следующий день · ${date.plusDays(1).format(DateTimeFormatter.ofPattern("d MMMM", Russian))}")
+            }
         }
         AdaptiveFieldPair { fieldModifier ->
             OutlinedTextField(value = pause, onValueChange = { pause = it; error = null }, label = { Text("Перерыв, мин") },
@@ -297,40 +337,59 @@ private fun ShiftEditor(date: LocalDate, isFact: Boolean, initial: ShiftTime?, p
             OutlinedTextField(value = rate, onValueChange = { rate = it; error = null }, label = { Text("Ставка, ₽/ч") },
                 shape = MaterialTheme.shapes.small, colors = fieldColors(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, enabled = !busy,
-                modifier = fieldModifier, isError = parseRateKopecks(rate) == null)
+                modifier = fieldModifier, isError = parsedRate == null)
         }
-        Row(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small)
-            .toggleable(value = paid, enabled = !busy, role = Role.Checkbox, onValueChange = { paid = it })
-            .heightIn(min = Layout.target), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Layout.gap)) {
-            Checkbox(checked = paid, onCheckedChange = null, enabled = !busy)
-            Text("Оплачиваемый перерыв", style = MaterialTheme.typography.bodyMedium)
-        }
-        if (hasNight) {
-            Text("Ночная доплата к часовой ставке", style = MaterialTheme.typography.titleSmall)
-            AdaptiveFieldPair { fieldModifier ->
-                NightRateField("22:00–00:00, %", eveningPercent, !busy, fieldModifier) { eveningPercent = it; error = null }
-                NightRateField("00:00–06:00, %", morningPercent, !busy, fieldModifier) { morningPercent = it; error = null }
+        Column {
+            ShiftCheckbox("Оплачиваемый перерыв", paid, !busy) { paid = it; error = null }
+            if (mentorEnabled || source?.mentoring != null) {
+                Spacer(Modifier.height(Layout.gap))
+                ShiftCheckbox("Обучение сотрудника", training, !busy) { training = it; error = null }
+            }
+            AnimatedFields(training) {
+                AdaptiveFieldPair { fieldModifier ->
+                    TimeField("Начало обучения", trainingStart ?: start, !busy, mode, fieldModifier) { trainingStart = it; error = null }
+                    TimeField("Конец обучения", trainingEnd ?: end, !busy, mode, fieldModifier) { trainingEnd = it; error = null }
+                }
+                MentorRateField(mentorRate, parsedRate, !busy, optional = false) { mentorRate = it; error = null }
+            }
+            AnimatedFields(hasNight) {
+                Text("Ночная доплата к часовой ставке", style = MaterialTheme.typography.titleSmall)
+                AdaptiveFieldPair { fieldModifier ->
+                    NightRateField("22:00–00:00, %", eveningPercent, !busy, fieldModifier) { eveningPercent = it; error = null }
+                    NightRateField("00:00–06:00, %", morningPercent, !busy, fieldModifier) { morningPercent = it; error = null }
+                }
             }
             val pauseMinutes = pause.toIntOrNull() ?: 0
-            if (!paid && pauseMinutes in 1..interval.duration) {
-                val automatic = interval.copy(breakMinutes = pauseMinutes).breakStartOnTimeline % MINUTES_PER_DAY
-                TimeField("Начало перерыва", breakStart ?: automatic, !busy, mode, Modifier.fillMaxWidth()) {
-                    breakStart = it
-                    error = null
+            val showStart = showBreakTime && !paid && interval != null && pauseMinutes in 1..interval.duration
+            AnimatedFields(showStart) {
+                val automatic = interval?.let {
+                    it.copy(breakMinutes = pauseMinutes.coerceIn(0, it.duration)).breakStartOnTimeline % MINUTES_PER_DAY
                 }
-                if (breakStart == null) Text("По умолчанию перерыв стоит в середине смены. Укажите фактическое время, если оно отличалось.",
-                    style = MaterialTheme.typography.bodySmall)
+                Column {
+                    TimeField("Начало перерыва", breakStart ?: automatic, !busy, mode, Modifier.fillMaxWidth()) {
+                        breakStart = it
+                        error = null
+                    }
+                    AnimatedFields(breakStart == null) {
+                        Text("По умолчанию перерыв стоит в середине смены. Укажите фактическое время, если оно отличалось.",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                }
             }
-        }
-        if (valid) Surface(shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surfaceContainerLow) {
-            Row(Modifier.fillMaxWidth().padding(Layout.gap), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(formatDuration(time.paidMinutes), style = MaterialTheme.typography.titleSmall)
-                Text(formatMoney(time.earningsKopecks), style = MaterialTheme.typography.titleSmall)
+            Column(Modifier.fillMaxWidth().animateContentSize(tween(Motion.Enter)),
+                verticalArrangement = Arrangement.spacedBy(Layout.gap)) {
+                if (valid) {
+                    Surface(Modifier.padding(top = Layout.gap), shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                        Row(Modifier.fillMaxWidth().padding(Layout.gap), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(formatDuration(time.paidMinutes), style = MaterialTheme.typography.titleSmall)
+                            Text(formatMoney(time.earningsKopecks), style = MaterialTheme.typography.titleSmall)
+                        }
+                    }
+                    if (training) MentoringDetails(time)
+                    if (time.hasNightTime) NightPremiumDetails(time)
+                }
             }
-        }
-        if (valid && time.hasNightTime) {
-            NightPremiumDetails(time)
         }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
         PrimaryAction(if (busy) "Сохранение…" else if (isFact && initial == null) "Подтвердить" else "Сохранить",
@@ -339,12 +398,37 @@ private fun ShiftEditor(date: LocalDate, isFact: Boolean, initial: ShiftTime?, p
             error = when {
                 start == null || end == null -> "Укажите начало и конец смены"
                 pause.toIntOrNull() == null -> "Укажите перерыв в целых минутах"
-                parseRateKopecks(rate) == null -> "Укажите ставку от 0 до 10 000 000 ₽, до двух знаков после запятой"
+                parsedRate == null -> "Укажите ставку от 0 до 10 000 000 ₽, до двух знаков после запятой"
+                training && parsedMentorRate == null -> "Укажите ставку наставника, до двух знаков после запятой"
                 eveningRate == null || morningRate == null -> "Укажите ночную доплату от 20 до 10 000%, до двух знаков после запятой"
                 else -> runCatching { candidate!!.validate() }.exceptionOrNull()?.message
             }
             if (error == null && candidate != null) onSave(candidate)
         })
+    }
+}
+
+@Composable
+private fun AnimatedFields(visible: Boolean, content: @Composable ColumnScope.() -> Unit) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = expandVertically(tween(Motion.Enter), expandFrom = Alignment.Top) + fadeIn(tween(Motion.Enter)),
+        exit = shrinkVertically(tween(Motion.Exit), shrinkTowards = Alignment.Top) + fadeOut(tween(Motion.Quick)),
+    ) {
+        // Keep the gap inside the transition so it also collapses to zero.
+        Column(Modifier.fillMaxWidth().padding(top = Layout.gap),
+            verticalArrangement = Arrangement.spacedBy(Layout.gap), content = content)
+    }
+}
+
+@Composable
+private fun ShiftCheckbox(label: String, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small)
+        .toggleable(value = checked, enabled = enabled, role = Role.Checkbox, onValueChange = onChange)
+        .heightIn(min = Layout.target), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Layout.gap)) {
+        Checkbox(checked = checked, onCheckedChange = null, enabled = enabled)
+        Text(label, style = MaterialTheme.typography.bodyMedium)
     }
 }
 
@@ -365,7 +449,8 @@ private fun AdaptiveFieldPair(content: @Composable (Modifier) -> Unit) {
 }
 
 @Composable
-private fun TimeField(label: String, minutes: Int?, enabled: Boolean, mode: ThemeMode, modifier: Modifier, onChange: (Int) -> Unit) {
+private fun TimeField(label: String, minutes: Int?, enabled: Boolean, mode: ThemeMode, modifier: Modifier,
+                      description: String = label, onChange: (Int) -> Unit) {
     val context = LocalContext.current
     Column(modifier) {
         Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
@@ -378,7 +463,8 @@ private fun TimeField(label: String, minutes: Int?, enabled: Boolean, mode: Them
             }
             TimePickerDialog(context, theme, { _, h, m -> onChange(h * 60 + m) }, current / 60, current % 60, true).show()
         }, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)
-            .semantics { contentDescription = "$label смены" }, shape = MaterialTheme.shapes.small,
+            .semantics { contentDescription = description },
+            shape = MaterialTheme.shapes.small,
             color = MaterialTheme.colorScheme.surfaceContainerLow,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
             Row(Modifier.padding(horizontal = Layout.gap, vertical = Layout.space), verticalAlignment = Alignment.CenterVertically,
@@ -437,10 +523,31 @@ private fun ThemeChoice(mode: ThemeMode, current: ThemeMode, enabled: Boolean, o
 }
 
 @Composable
-private fun SettingsSheet(defaultRate: Long, busy: Boolean, mode: ThemeMode, onTheme: (ThemeMode) -> Unit,
-                          onSaveRate: (Long) -> Unit, onExport: () -> Unit, onImport: () -> Unit) {
+private fun MentorRateField(value: String, ordinaryRate: Long?, enabled: Boolean, optional: Boolean, onChange: (String) -> Unit) {
+    val parsed = parseRateKopecks(value)
+    val error = when {
+        value.isBlank() -> null
+        parsed == null -> "Введите сумму до 10 000 000 ₽/ч, до двух знаков после запятой"
+        ordinaryRate != null && parsed <= ordinaryRate -> "Ставка наставника должна быть выше обычной"
+        else -> null
+    }
+    val hint = error ?: if (optional) "Можно оставить пустой и указать ставку в смене." else "Действует только в часы обучения."
+    OutlinedTextField(value = value, onValueChange = onChange, label = { Text("Ставка наставника, ₽/ч") },
+        supportingText = { Text(hint) }, shape = MaterialTheme.shapes.small, colors = fieldColors(),
+        isError = error != null, singleLine = true, enabled = enabled,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.fillMaxWidth())
+}
+
+@Composable
+private fun SettingsSheet(defaultRate: Long, defaultMentorRate: Long?, mentorEnabled: Boolean,
+                          busy: Boolean, mode: ThemeMode, onTheme: (ThemeMode) -> Unit,
+                          onSaveRates: (Long, Long?, Boolean) -> Unit, onExport: () -> Unit, onImport: () -> Unit) {
     var rate by rememberSaveable(defaultRate) { mutableStateOf(rateInput(defaultRate)) }
+    var mentoring by rememberSaveable(mentorEnabled) { mutableStateOf(mentorEnabled) }
+    var mentorRate by rememberSaveable(defaultMentorRate) { mutableStateOf(defaultMentorRate?.let(::rateInput).orEmpty()) }
     val parsed = parseRateKopecks(rate)
+    val parsedMentor = parseRateKopecks(mentorRate)
+    val valid = parsed != null && (!mentoring || mentorRate.isBlank() || (parsedMentor != null && parsedMentor > parsed))
     Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = Layout.margin)
         .padding(bottom = Layout.margin), verticalArrangement = Arrangement.spacedBy(Layout.gap)) {
         Text("Настройки", style = MaterialTheme.typography.headlineMedium)
@@ -459,10 +566,24 @@ private fun SettingsSheet(defaultRate: Long, busy: Boolean, mode: ThemeMode, onT
             supportingText = { Text("Применяется при планировании новой смены") },
             shape = MaterialTheme.shapes.small, colors = fieldColors(), isError = parsed == null, singleLine = true, enabled = !busy,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.fillMaxWidth())
-        PrimaryAction("Сохранить ставку", !busy && parsed != null, { parsed?.let(onSaveRate) })
+        Column {
+            Row(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small)
+                .toggleable(value = mentoring, enabled = !busy, role = Role.Switch, onValueChange = { mentoring = it })
+                .heightIn(min = Layout.target), verticalAlignment = Alignment.CenterVertically) {
+                Text("Наставник", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                Switch(checked = mentoring, onCheckedChange = null, enabled = !busy)
+            }
+            AnimatedFields(mentoring) {
+                Text("В плане и при подтверждении смены можно будет указать время обучения.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                MentorRateField(mentorRate, parsed, !busy, optional = true) { mentorRate = it }
+            }
+        }
+        val saveLabel = if (mentoring || mentorEnabled) "Сохранить настройки" else "Сохранить ставку"
+        PrimaryAction(saveLabel, !busy && valid, { parsed?.let { onSaveRates(it, parsedMentor, mentoring) } })
         HorizontalDivider(Modifier.padding(vertical = Layout.small))
         Text("Резервная копия", style = MaterialTheme.typography.titleLarge)
-        Text("Сохраните смены, ставку и условия премий в файл для переноса или восстановления.", color = MaterialTheme.colorScheme.onSurfaceVariant,
+        Text("Сохраните смены, настройки ставок и условия премий в файл для переноса или восстановления.", color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodyMedium)
         Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerLow) {
             Column {
@@ -471,7 +592,7 @@ private fun SettingsSheet(defaultRate: Long, busy: Boolean, mode: ThemeMode, onT
                 BackupAction("Восстановить из файла", Icons.Outlined.FileDownload, !busy, onImport)
             }
         }
-        Text("Мой график · 0.1.8", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+        Text("Мой график · 0.1.10", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
     }
 }
 

@@ -14,6 +14,7 @@ import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import ru.mygrafik.app.domain.Mentoring
 import ru.mygrafik.app.domain.Shift
 import ru.mygrafik.app.domain.ShiftTime
 import java.time.LocalDate
@@ -36,13 +37,49 @@ class ShiftDatabaseTest {
         migration.createDatabase(name, 1).use { old ->
             old.execSQL("INSERT INTO shifts VALUES ('2026-11-05', 540, 1080, 60, 0, 50000, 540, 1080, 30, 0, 50000)")
         }
-        migration.runMigrationsAndValidate(name, 4, true).use { migrated ->
+        migration.runMigrationsAndValidate(name, 5, true).use { migrated ->
             migrated.query("SELECT fact_breakMinutes FROM shifts WHERE date = '2026-11-05'").use {
                 assertTrue(it.moveToFirst())
                 assertEquals(30, it.getInt(0))
             }
             migrated.query("SELECT * FROM monthly_bonuses").use { assertEquals(0, it.count) }
         }
+    }
+
+    @Test fun v4MigrationLeavesPlanAndFactWithoutMentoring() = runBlocking {
+        val name = "mentoring-migration"
+        migration.createDatabase(name, 4).use { old ->
+            old.execSQL("""INSERT INTO shifts (date, plan_startMinute, plan_endMinute, plan_breakMinutes,
+                plan_paidBreak, plan_rateKopecks, plan_nightBasisPoints, plan_morningBasisPoints,
+                fact_startMinute, fact_endMinute, fact_breakMinutes, fact_paidBreak, fact_rateKopecks,
+                fact_nightBasisPoints, fact_morningBasisPoints)
+                VALUES ('2026-11-05', 540, 1080, 60, 0, 50000, 2000, 4000,
+                    550, 1080, 30, 1, 52000, 3000, 5500)""")
+        }
+        val migrated = Room.databaseBuilder(ApplicationProvider.getApplicationContext(), ShiftDatabase::class.java, name).build()
+        try {
+            val fact = ShiftTime(550, 1080, 30, true, 52_000, eveningBasisPoints = 3000, morningBasisPoints = 5500)
+            assertEquals(Shift(date, plan, fact), ShiftRepository(migrated).find(date))
+        } finally {
+            migrated.close()
+        }
+    }
+
+    @Test fun planAndFactMentoringCanBeSavedRestoredAndRemovedIndependently() = runBlocking {
+        val planned = plan.copy(mentoring = Mentoring(540, 1080, 65_050))
+        val actual = plan.copy(mentoring = Mentoring(600, 720, 70_000))
+        val shift = Shift(date, planned, actual)
+        repository.save(shift)
+        val rates = DefaultRates(50_000, 60_000, mentorEnabled = true)
+        val backup = repository.backup(rates)
+        assertEquals(Backup(listOf(shift), rates), backup)
+        assertEquals(backup.shifts, repository.backup(rates.copy(mentorEnabled = false)).shifts)
+        repository.delete(date)
+        repository.replaceAll(backup.shifts)
+        assertEquals(shift, repository.find(date))
+        val noFactMentoring = shift.copy(fact = plan)
+        repository.save(noFactMentoring)
+        assertEquals(noFactMentoring, repository.find(date))
     }
 
     @Test fun oldDatabaseRecalculatesAfterMidnightWhilePreservingHigherRates() = runBlocking {
@@ -68,12 +105,13 @@ class ShiftDatabaseTest {
         val rules = BonusRules(reliabilityEligible = true)
         repository.saveBonusRules(month, rules)
         repository.save(Shift(date, plan, plan))
-        val backup = repository.backup(50_000)
+        val rates = DefaultRates(50_000)
+        val backup = repository.backup(rates)
         assertEquals(mapOf(month to rules), backup.bonusRules)
         repository.replaceAll(emptyList())
-        assertTrue(repository.backup(50_000).bonusRules.isEmpty())
+        assertTrue(repository.backup(rates).bonusRules.isEmpty())
         repository.replaceAll(backup.shifts, backup.bonusRules)
-        assertEquals(backup, repository.backup(50_000))
+        assertEquals(backup, repository.backup(rates))
     }
 
     @Test fun oneShiftPerDayAndFactCanBeEditedSeparately() = runBlocking {

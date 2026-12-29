@@ -28,6 +28,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ru.mygrafik.app.WorkScheduleApp
 import ru.mygrafik.app.data.Backup
+import ru.mygrafik.app.data.DefaultRates
 import ru.mygrafik.app.data.ThemeMode
 import ru.mygrafik.app.data.BackupCodec
 import ru.mygrafik.app.domain.BonusRules
@@ -40,6 +41,8 @@ data class ScheduleState(
     val selectedDate: LocalDate = LocalDate.now(),
     val shifts: List<Shift> = emptyList(),
     val defaultRate: Long = 50_000,
+    val defaultMentorRate: Long? = null,
+    val mentorEnabled: Boolean = false,
     val loading: Boolean = true,
     val payroll: Payroll? = null,
     val rules: BonusRules = BonusRules(),
@@ -60,8 +63,7 @@ class ScheduleViewModel(application: Application, private val savedStateHandle: 
     val messages = messageChannel.receiveAsFlow()
     val busy = MutableStateFlow(false)
     val pendingBackup = MutableStateFlow<Backup?>(null)
-    val settingsRate = app.settings.defaultRate.stateIn(viewModelScope, SharingStarted.Eagerly, 50_000L)
-    val theme = app.settings.theme
+    val theme = app.settings.theme.stateIn(viewModelScope, SharingStarted.Eagerly, null)
     val amoled = app.settings.amoled.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     private val monthState = selectedDate.map { YearMonth.from(it) }.distinctUntilChanged()
@@ -78,9 +80,10 @@ class ScheduleViewModel(application: Application, private val savedStateHandle: 
                     emit(empty)
                 }
         }
-    val state = combine(selectedDate, monthState, settingsRate) { date, snapshot, rate ->
-        if (snapshot.month == YearMonth.from(date)) snapshot.copy(selectedDate = date, defaultRate = rate)
-        else ScheduleState(selectedDate = date, defaultRate = rate)
+    val state = combine(selectedDate, monthState, app.settings.defaultRates) { date, snapshot, rates ->
+        val current = if (snapshot.month == YearMonth.from(date)) snapshot else ScheduleState()
+        current.copy(selectedDate = date, defaultRate = rates.rate, defaultMentorRate = rates.mentorRate,
+            mentorEnabled = rates.mentorEnabled)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ScheduleState(selectedDate = selectedDate.value))
 
     fun saveBonusRules(month: YearMonth, rules: BonusRules, onSaved: () -> Unit) = operation {
@@ -122,11 +125,11 @@ class ScheduleViewModel(application: Application, private val savedStateHandle: 
         messageChannel.send("Смена удалена")
     }
 
-    fun setDefaultRate(rate: Long, onSaved: () -> Unit) = operation {
-        require(rate in 0..ShiftTime.MAX_RATE_KOPECKS) { "Некорректная ставка" }
-        app.settings.setDefaultRate(rate)
+    fun setDefaultRates(rate: Long, mentorRate: Long?, mentorEnabled: Boolean, onSaved: () -> Unit) = operation {
+        val savedMentorRate = if (mentorEnabled) mentorRate else app.settings.defaultRates.first().mentorRate
+        app.settings.setDefaultRates(DefaultRates(rate, savedMentorRate, mentorEnabled))
         onSaved()
-        messageChannel.send("Ставка для новых смен сохранена")
+        messageChannel.send("Ставки для новых смен сохранены")
     }
 
     fun setTheme(mode: ThemeMode) = operation { app.settings.setTheme(mode) }
@@ -134,7 +137,7 @@ class ScheduleViewModel(application: Application, private val savedStateHandle: 
 
     fun exportBackup(uri: Uri) = operation {
         withContext(Dispatchers.IO) {
-            val text = BackupCodec.encode(app.repository.backup(app.settings.defaultRate.first()))
+            val text = BackupCodec.encode(app.repository.backup(app.settings.defaultRates.first()))
             require(text.toByteArray(Charsets.UTF_8).size <= BackupCodec.MAX_BYTES) { "Копия превышает 8 МБ" }
             val stream = requireNotNull(app.contentResolver.openOutputStream(uri, "wt")) { "Не удалось открыть файл" }
             stream.bufferedWriter(Charsets.UTF_8).use { it.write(text) }
@@ -167,7 +170,7 @@ class ScheduleViewModel(application: Application, private val savedStateHandle: 
         val backup = pendingBackup.value ?: return
         operation {
             app.repository.replaceAll(backup.shifts, backup.bonusRules)
-            app.settings.setDefaultRate(backup.defaultRateKopecks)
+            app.settings.setDefaultRates(backup.defaultRates)
             pendingBackup.value = null
             messageChannel.send("Восстановлено смен: ${backup.shifts.size}")
         }
